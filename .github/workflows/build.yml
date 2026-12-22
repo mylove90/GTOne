@@ -1,0 +1,274 @@
+name: Build OneOS
+
+# Builds the OneOS app (full edition) and OneOS Probe.
+#  - With the four ANDROID_* secrets set (see make-keystore.yml): signed RELEASE APKs,
+#    always signed by the same key, so updates install over each other and keep the root grant.
+#  - Without them: DEBUG APKs, signed by a throwaway key of the runner. They install, but
+#    every build has a different key, so each update needs an uninstall first.
+# The package sets are NOT packed into the APK (oneos.packSets defaults to false): the app
+# downloads the files it needs by hash, as the upstream builds do.
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'app-android/**'
+      - 'switcher/**'
+      - 'scripts/**'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: 'auto = release if the signing secrets exist, else debug'
+        type: choice
+        options: [auto, debug, release]
+        default: auto
+      gradle_extra:
+        description: 'Extra Gradle arguments, e.g. -Poneos.series=s25 (optional)'
+        type: string
+        default: ''
+      lint:
+        description: 'Run Android lint-vital on release builds (adds about 6 minutes; off by default)'
+        type: boolean
+        default: false
+      root_tests:
+        description: 'Also run the root-script tests (StageScriptTest, about 10 minutes)'
+        type: boolean
+        default: false
+      root_test_filter:
+        description: 'Only this test, e.g. *StageScriptTest.fullPreparationThenLaunchChecksPass (optional)'
+        type: string
+        default: ''
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write   # publishes the ci-latest pre-release
+  packages: read
+
+env:
+  GH_PACKAGES_USER: ${{ github.actor }}
+  GH_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Android SDK platform 37
+        run: |
+          set -eu
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKM" ] || SDKM="$(command -v sdkmanager)"
+          yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          "$SDKM" --install "platforms;android-37" || echo "platform 37 not installed by name; AGP will fetch it"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      - name: Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make scripts executable
+        run: chmod +x app-android/gradlew scripts/*.sh
+
+      - name: Skip lint-vital (saves about 6 minutes on release builds)
+        if: ${{ !inputs.lint }}
+        run: |
+          d="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"; mkdir -p "$d"
+          cat > "$d/skip-lint-vital.gradle" <<'GRADLE'
+          gradle.taskGraph.whenReady { graph ->
+            graph.allTasks.each { t -> if (t.name.startsWith('lintVital')) t.enabled = false }
+          }
+          GRADLE
+
+      - name: Signing key and build variant
+        id: sign
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          WANT: ${{ inputs.variant || 'auto' }}
+          SAVED_AS_VARS: ${{ vars.ANDROID_KEYSTORE_B64 != '' && 'yes' || 'no' }}
+        run: |
+          set -eu
+          have=false
+          if [ -n "${KS_B64:-}" ] && [ -n "${KS_PASS:-}" ] && [ -n "${KS_ALIAS:-}" ] && [ -n "${KEY_PASS:-}" ]; then have=true; fi
+          if [ "$have" = false ] && [ "$SAVED_AS_VARS" = yes ]; then
+            echo "::warning::The ANDROID_* values are saved as repository VARIABLES (plain text). Add them under the Secrets tab instead and delete the variables."
+          fi
+          case "$WANT" in
+            auto)    if [ "$have" = true ]; then v=release; else v=debug; fi ;;
+            debug)   v=debug ;;
+            release) if [ "$have" = true ]; then v=release; else echo "::error::variant=release needs the ANDROID_* secrets (run make-keystore.yml first)"; exit 1; fi ;;
+          esac
+          if [ "$v" = release ]; then
+            d="$HOME/.oneos-release"; mkdir -p "$d"
+            printf '%s' "$KS_B64" | base64 -d > "$d/oneos-release.jks"
+            {
+              echo "storeFile=$d/oneos-release.jks"
+              echo "storePassword=$KS_PASS"
+              echo "keyAlias=$KS_ALIAS"
+              echo "keyPassword=$KEY_PASS"
+            } > "$d/keystore.properties"
+            chmod 600 "$d/oneos-release.jks" "$d/keystore.properties"
+          else
+            echo "::warning::No signing key: building DEBUG APKs with a throwaway key. Run make-keystore.yml once to get stable signing."
+          fi
+          echo "variant=$v" >> "$GITHUB_OUTPUT"
+          if [ "$v" = release ]; then echo "gradle=Release" >> "$GITHUB_OUTPUT"; echo "gm=release" >> "$GITHUB_OUTPUT"
+          else echo "gradle=Debug" >> "$GITHUB_OUTPUT"; echo "gm=--debug" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Build and stage the guest manager APK
+        run: scripts/build-guest-manager.sh ${{ steps.sign.outputs.gm }}
+
+      - name: Build OneOS and OneOS Probe
+        working-directory: app-android
+        run: >
+          ./gradlew --stacktrace --max-workers=3
+          assembleFull${{ steps.sign.outputs.gradle }}
+          assembleProbe${{ steps.sign.outputs.gradle }}
+          ${{ inputs.gradle_extra }}
+
+      - name: Collect APKs
+        id: apks
+        run: |
+          set -eu
+          v="${{ steps.sign.outputs.variant }}"
+          short="$(git rev-parse --short HEAD)"
+          mkdir -p dist
+          cp "app-android/app/build/outputs/apk/full/$v/app-full-$v.apk"   "dist/OneOS-$v-$short.apk"
+          cp "app-android/app/build/outputs/apk/probe/$v/app-probe-$v.apk" "dist/OneOS-Probe-$v-$short.apk"
+          ls -l dist
+          echo "short=$short" >> "$GITHUB_OUTPUT"
+          { echo "### OneOS build $short ($v)"; echo; for f in dist/*.apk; do echo "- \`$(basename "$f")\`  $(du -h "$f" | cut -f1)  sha256 \`$(sha256sum "$f" | cut -c1-16)…\`"; done; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: OneOS-apks-${{ steps.apks.outputs.short }}
+          path: dist/*.apk
+          retention-days: 30
+
+      - name: Publish pre-release ci-latest (direct APK download)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          gh release delete ci-latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create ci-latest dist/*.apk --prerelease --target "$GITHUB_SHA" \
+            --title "CI build ${{ steps.apks.outputs.short }} (${{ steps.sign.outputs.variant }})" \
+            --notes "Automatic build of ${GITHUB_SHA}. Variant: ${{ steps.sign.outputs.variant }}."
+
+      - name: Upload build reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-reports
+          path: |
+            **/build/reports/**
+            **/build/outputs/logs/**
+          if-no-files-found: ignore
+          retention-days: 7
+
+  tests:
+    # Fast model/safety tests. Independent of the APK job: a red test never blocks the APK.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Print failure messages in the log
+        run: |
+          cat > "$RUNNER_TEMP/testlog.init.gradle" <<'GRADLE'
+          allprojects {
+            tasks.withType(Test).configureEach {
+              testLogging {
+                events "failed"
+                exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                showCauses = true
+                showStackTraces = false
+              }
+            }
+          }
+          GRADLE
+      - name: Unit tests (core:model, core:safety)
+        working-directory: app-android
+        run: chmod +x gradlew && ./gradlew --init-script "$RUNNER_TEMP/testlog.init.gradle" --max-workers=3 :core:model:test :core:safety:test
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: app-android/core/*/build/reports/tests/**
+          retention-days: 7
+
+  root-tests:
+    # The root-script tests (oneos_root.sh under dash and busybox against a fake root folder).
+    # Manual only: run with root_tests=true. Slow (about 10 minutes) and Samsung-shaped until the port lands.
+    if: github.event_name == 'workflow_dispatch' && inputs.root_tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Free disk space (the busybox tests measure the real disk and need 11 GiB free)
+        run: |
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/local/graalvm /usr/share/swift /opt/hostedtoolcache/CodeQL || true
+          sudo docker system prune -af >/dev/null 2>&1 || true
+          df -h / | tail -1
+      - name: Shells the tests run under
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq busybox-static dash
+      - name: Print failure messages in the log
+        run: |
+          cat > "$RUNNER_TEMP/testlog.init.gradle" <<'GRADLE'
+          allprojects {
+            tasks.withType(Test).configureEach {
+              testLogging {
+                events "failed"
+                exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                showCauses = true
+                showStackTraces = false
+              }
+            }
+          }
+          GRADLE
+      - name: Root-script tests
+        working-directory: app-android
+        env:
+          FILTER: ${{ inputs.root_test_filter }}
+        run: |
+          chmod +x gradlew
+          if [ -n "$FILTER" ]; then
+            ./gradlew --init-script "$RUNNER_TEMP/testlog.init.gradle" --max-workers=3 :core:root:testDebugUnitTest --tests "$FILTER"
+          else
+            ./gradlew --init-script "$RUNNER_TEMP/testlog.init.gradle" --max-workers=3 :core:root:testDebugUnitTest
+          fi
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: root-test-reports
+          path: app-android/core/root/build/reports/tests/**
+          retention-days: 7

@@ -58,7 +58,17 @@ data class DeviceFacts(
     val vendorModel: String = "",
 ) {
     /** A custom ROM ([CustomRomRule]): no switching, no reports. Null on stock One UI. */
-    val customRom: Finding? get() = CustomRomRule.check(CustomRomRule.Signals(model, bootloader, vendorModel, oneUiRaw))
+    val customRom: Finding?
+        get() = if (nonSamsungHost) null else CustomRomRule.check(CustomRomRule.Signals(model, bootloader, vendorModel, oneUiRaw))
+    /**
+     * A phone that is not a Samsung but has its own profile ([Profiles.NON_SAMSUNG_PROFILES], the Infinix GT 30 Pro port):
+     * it passes the brand gate and the custom-ROM rule, and carries a warning instead ([CompatEvaluator]).
+     */
+    val nonSamsungHost: Boolean
+        get() {
+            val id = Profiles.resolve(this).profile?.id
+            return id != null && id in Profiles.NON_SAMSUNG_PROFILES
+        }
     val oneUi: OneUiVersion? get() = OneUiVersion.parse(oneUiRaw)
     val family: ModelFamily get() = ModelFamily.of(model)
     val rootKind: RootKind get() = RootRules.kind(root)

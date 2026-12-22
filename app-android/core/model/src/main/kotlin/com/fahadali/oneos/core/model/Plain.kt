@@ -84,7 +84,8 @@ object Plain {
     fun phoneList(profiles: List<PhoneProfile> = Profiles.BUILT_IN): String {
         // A regional variant ("Galaxy S26 (docomo)") is listed under its phone's name, and
         // "Galaxy" is said once: "Galaxy Z Fold (F8U), S26 Ultra and S25".
-        val all = profiles.filter { it.enabled }.map { it.label.removePrefix("Galaxy ") }
+        // The phones that are not Samsungs (the Infinix GT 30 Pro port) are no Galaxy models: left out of the count and the families.
+        val all = profiles.filter { it.enabled && it.id !in Profiles.NON_SAMSUNG_PROFILES }.map { it.label.removePrefix("Galaxy ") }
         val names = all.filter { l -> all.none { l.startsWith("$it (") } }
         val list = when (names.size) {
             0 -> "the phones listed in About"

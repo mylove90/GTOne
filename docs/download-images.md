@@ -235,6 +235,7 @@ Downloads: each system's own link below (Hugging Face, resumable); all of them a
   - Galaxy S22 (docomo) (SC-51C, SM8450), not tested yet
   - Galaxy S22 Ultra (docomo) (SC-52C, SM8450), not tested yet
   - Galaxy S23 (docomo) (SC-51D, SM8550), not tested yet
+  - Infinix GT 30 Pro (INFINIX, MT6897), not tested yet
 
 ## HyperOS, Xiaomi 18 Fold build
 
@@ -499,6 +500,7 @@ Downloads: each system's own link below (Hugging Face, resumable); all of them a
   - Galaxy S22 (docomo) (SC-51C, SM8450), not tested yet
   - Galaxy S22 Ultra (docomo) (SC-52C, SM8450), not tested yet
   - Galaxy S23 (docomo) (SC-51D, SM8550), not tested yet
+  - Infinix GT 30 Pro (INFINIX, MT6897), not tested yet
 
 ## ColorOS 17, OnePlus Pad 4 build
 
@@ -664,6 +666,7 @@ Downloads: each system's own link below (Hugging Face, resumable); all of them a
   - Galaxy S22 (docomo) (SC-51C, SM8450), not tested yet
   - Galaxy S22 Ultra (docomo) (SC-52C, SM8450), not tested yet
   - Galaxy S23 (docomo) (SC-51D, SM8550), not tested yet
+  - Infinix GT 30 Pro (INFINIX, MT6897), not tested yet
 
 ## One UI 9.5, Galaxy S26 Ultra build
 
@@ -843,6 +846,7 @@ Downloads: each system's own link below (Hugging Face, resumable); all of them a
   - Galaxy S22 (docomo) (SC-51C, SM8450), not tested yet
   - Galaxy S22 Ultra (docomo) (SC-52C, SM8450), not tested yet
   - Galaxy S23 (docomo) (SC-51D, SM8550), not tested yet
+  - Infinix GT 30 Pro (INFINIX, MT6897), not tested yet
 
 ## Evolution X 17, Redmi Note 13 Pro build
 
@@ -927,6 +931,7 @@ Downloads: each system's own link below (Hugging Face, resumable); all of them a
   - Galaxy S22 (docomo) (SC-51C, SM8450), not tested yet
   - Galaxy S22 Ultra (docomo) (SC-52C, SM8450), not tested yet
   - Galaxy S23 (docomo) (SC-51D, SM8550), not tested yet
+  - Infinix GT 30 Pro (INFINIX, MT6897), not tested yet
 
 ## Android 18 Developer Preview, Google GSI
 

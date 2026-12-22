@@ -103,6 +103,7 @@ object Profiles {
     const val ID_A07_5G = "a07-5g"
     const val ID_A15 = "a15"
     const val ID_A24 = "a24"
+    const val ID_GT30PRO = "gt30pro"
     const val ID_A25 = "a25"
     const val ID_A33 = "a33"
     const val ID_A34 = "a34"
@@ -1190,6 +1191,23 @@ object Profiles {
         notes = listOf(MEDIATEK),
     ))
 
+    /**
+     * Infinix GT 30 Pro (X6873, MT6897; XOS 16 = Android 16, vendor API 34, kernel 6.1): the first phone that is not a Samsung
+     * (OneOS port, 2026-12). The Android 17 AOSP systems sit on its Android 16 framework and vendor like they do on the
+     * S22s ([withAospOnA16]); OxygenOS 16 is the one base choice (an Android 16 image). The model reads "Infinix X6873", so
+     * the prefix is the one word INFINIX (root compares it in upper case) and the codename and chip tell the phones apart.
+     */
+    val GT30PRO = PhoneProfile(
+        id = ID_GT30PRO,
+        label = "Infinix GT 30 Pro",
+        modelPrefix = "INFINIX",
+        codename = "Infinix-X6873",
+        socModel = "MT6897",
+        form = FormFactor.BAR,
+        choices = listOf(OXYGEN16_CHOICE),
+        notes = listOf(MEDIATEK, olderVendor("34 (Android 14)", "6.1")),
+    )
+
     val A25 = withPixelOs(PhoneProfile(
         id = ID_A25,
         label = "Galaxy A25",
@@ -1634,6 +1652,7 @@ object Profiles {
         S26_FE, S_PLUS_8450, TAB_S9, GTA9, GTA9_WIFI, GTA11_WIFI, TAB_S10_FE, TAB_S10_FE_WIFI, TAB_S10_FE_PLUS_WIFI, TAB_S12_ULTRA, TAB_S9_FE_PLUS, TAB_S9_FE, TAB_S9_FE_5G, TAB_S9_ULTRA, TAB_S11, TAB_S11_ULTRA, TAB_S11_ULTRA_5G, TAB_S10_LITE, TAB_S10_LITE_5G,
         S_8750_JP, S_8450_JP, S_8450_DCM, S_ULTRA_8450_DCM,
         S_8550_DCM,
+        GT30PRO,
     )
 
     /**
@@ -1648,6 +1667,8 @@ object Profiles {
     fun withOneUi95OnA16(profiles: List<PhoneProfile>, hostSdk: Int = Experimental.hostSdk): List<PhoneProfile> = profiles.map { p ->
         when {
             !p.enabled -> p
+            // A phone that is not a Samsung (the Infinix GT 30 Pro port) has no One UI 9.5 to offer.
+            p.id in NON_SAMSUNG_PROFILES -> p
             // A One UI 9 phone (SDK 37 and up) keeps the plain One UI 9.5 set ([Experimental.hostSdk]).
             hostSdk != 0 && hostSdk != Experimental.A16_HOST_SDK -> p
             p.choices.all { it.imageId == Images.ID_OXYGEN17_PAD } -> p
@@ -1679,7 +1700,10 @@ object Profiles {
      * [COLOROS_A16_PROFILES] but the Tab A9s (phone builds), in every build, untested beyond Evolution X on the S22s.
      * Root's AOSP_A16_PROFILES agrees.
      */
-    val AOSP_A16_PROFILES: Set<String> = COLOROS_A16_PROFILES - setOf(ID_GTA9, ID_GTA9_WIFI)
+    val AOSP_A16_PROFILES: Set<String> = COLOROS_A16_PROFILES - setOf(ID_GTA9, ID_GTA9_WIFI) + ID_GT30PRO
+
+    /** Phones that are not Samsungs but have a profile: they pass the brand gate and the custom-ROM rule ([DeviceFacts.nonSamsungHost]). */
+    val NON_SAMSUNG_PROFILES: Set<String> = setOf(ID_GT30PRO)
 
     /**
      * 0.5.51 (owner: "Since S22 can boot One UI 9.5 now, lets try ColorOS 17 for them"): the S22s also offer ColorOS 17
@@ -1762,7 +1786,8 @@ object Profiles {
     fun withAospOnA16(profiles: List<PhoneProfile>): List<PhoneProfile> = profiles.map { p ->
         if (!p.enabled || p.id !in AOSP_A16_PROFILES) p
         else {
-            val add = Experimental.AOSP_A16_SETS.filter { (image, _) -> p.choices.none { it.imageId == image } }
+            // Pixel 18 only where root routes it (COLOROS_A16_PROFILES, already added by [withPixel18OnA16]); the others take the four AOSP systems.
+            val add = Experimental.AOSP_A16_SETS.filter { (image, _) -> p.choices.none { it.imageId == image } && (image != Images.ID_PIXEL18_PANTHER || p.id in COLOROS_A16_PROFILES) }
                 .map { (image, set) -> ImageChoice(image, set, tested = false) }
             if (add.isEmpty()) p
             else {

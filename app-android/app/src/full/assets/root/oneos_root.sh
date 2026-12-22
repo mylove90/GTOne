@@ -224,6 +224,7 @@ profile_info() {
         a06) echo "SM-A066 a06x MT6835 bar" ;;
         a07-5g) echo "SM-A076 a07x MT6835 bar" ;;
         a15) echo "SM-A155 a15 MT6789 bar" ;;
+        gt30pro) echo "INFINIX Infinix-X6873 MT6897 bar" ;;
         a24) echo "SM-A245 a24 MT6789 bar" ;;
         a25) echo "SM-A256 a25x s5e8825 bar" ;;
         a33) echo "SM-A336 a33x s5e8825 bar" ;;
@@ -1072,6 +1073,7 @@ profile_set() {
         "m47 hyperos-hongkong") echo hyper-hk ;;
         "m47 nothingos5-asteroids") echo nothing-a ;;
         "a15-5g oxygenos16-cph2745") echo oxygen16 ;;
+        "gt30pro oxygenos16-cph2745") echo oxygen16 ;;
         *) a17_on_a16_set "$1" "$2" ;;
     esac
 }
@@ -1090,7 +1092,7 @@ COLOROS_A16_PROFILES="s-9925 s-8450 s-plus-9925 s-plus-8450 s-ultra-9925 s-ultra
 # HyperOS 4 Global with its One UI 8 set (Profiles.HYPEROS_A16_PROFILES): the S22s and the A24, and from 0.5.75 the S23 FE.
 HYPEROS_A16_PROFILES="$S22_A16_PROFILES s-fe-9925 s-fe-8450"
 # 0.5.69: the same phones without the Tab A9s, for the AOSP-family systems' One UI 8 sets (Profiles.AOSP_A16_PROFILES).
-AOSP_A16_PROFILES="s-9925 s-8450 s-plus-9925 s-plus-8450 s-ultra-9925 s-ultra-8450 s-ultra-8450-jp s-8450-jp s-8450-dcm s-ultra-8450-dcm a24 s-fe-9925 s-fe-8450 a06 a07-5g a25 a33 m33-5g a53 e55 m55s"
+AOSP_A16_PROFILES="s-9925 s-8450 s-plus-9925 s-plus-8450 s-ultra-9925 s-ultra-8450 s-ultra-8450-jp s-8450-jp s-8450-dcm s-ultra-8450-dcm a24 s-fe-9925 s-fe-8450 a06 a07-5g a25 a33 m33-5g a53 e55 m55s gt30pro"
 a17_on_a16_set() { # <profile> <image>
     # PR #482 explicitly pairs Pixel 18 with the One UI 8 set on both Tab A9 profiles; keep this target-scoped rather than enabling all tester pairs.
     if [ "$2" = pixel18-panther ] && { [ "$1" = gta9 ] || [ "$1" = gta9wifi ]; }; then
@@ -2025,7 +2027,9 @@ do_launch() {
     set -- $pinfo
     form=$4
     model=$(getprop ro.product.model)
-    case "$model" in "$1"*) ;; *) refuse "this phone ($model) is not a $1" ;; esac
+    # The prefix is upper case (Samsung models already are; an Infinix reads "Infinix X6873").
+    modelu=$(printf '%s' "$model" | tr 'a-z' 'A-Z')
+    case "$modelu" in "$1"*) ;; *) refuse "this phone ($model) is not a $1" ;; esac
     [ "$(getprop ro.product.device)" = "$2" ] || refuse "codename $(getprop ro.product.device), profile $M_PROFILE is $2"
     [ "$(getprop ro.soc.model)" = "$3" ] || refuse "chip $(getprop ro.soc.model), profile $M_PROFILE is $3"
     isdk=$(image_sdk "$M_IMAGE")
