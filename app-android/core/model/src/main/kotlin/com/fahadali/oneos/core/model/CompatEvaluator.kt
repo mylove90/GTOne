@@ -73,11 +73,18 @@ object CompatEvaluator {
         val set = choice?.let { PackageSets.byId(it.packageSetId, sets) }
 
         // Brand, ABI, model scope (G11 and the owner's target list).
-        if (!f.isSamsung) {
+        if (!f.isSamsung && !f.nonSamsungHost) {
             out += Finding(
                 "not-samsung", Level.BLOCK, "Not a Samsung phone",
                 "OneOS runs next to One UI, so it needs a Samsung phone " +
                     "(brand '${f.brand}', maker '${f.manufacturer}').",
+            )
+        }
+        if (f.nonSamsungHost) {
+            out += Finding(
+                "non-samsung-host", Level.WARN, "Not a Samsung phone: port in progress",
+                "${f.model} (${f.device}) is not a Samsung phone. OneOS has not run next to ${f.brand}'s system before; " +
+                    "this is the GT 30 Pro port and nothing is tested here yet.",
             )
         }
         // 0.4.74: custom ROMs (ports of One UI, ROMs without One UI) are refused outright.

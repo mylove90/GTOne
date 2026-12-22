@@ -322,13 +322,14 @@ class StageAuditTest {
         // (the line make-overlays.sh and retrofit-abi-codes.sh write).
         assertEquals(InstalldExpected.accepted(37), setOf(shVar("INSTALLD_SHA"), shVar("INSTALLD_SHA_95")))
         assertEquals(InstalldExpected.SHA256_95, shVar("INSTALLD_SHA_95"))
+        assertEquals(InstalldExpected.SHA256_XOS16, shVar("INSTALLD_SHA_XOS16"))
         val runtimeLine = shVar("RUNTIME_CODES")
         for (f in listOf("scripts/make-overlays.sh", "scripts/retrofit-abi-codes.sh")) {
             assertTrue(f, File("../../../$f").readText().contains(runtimeLine))
         }
         // Enabled profiles only, each with its ids and form (SM- model numbers, and docomo's SC- ones;
         // 0.4.17: the Z Flip7's flip, which root runs with the phone settings; 0.4.74: au's SCG ones).
-        val rows = Regex("""^\s+([a-z0-9-]+)\) echo "(S[MC]-\S+|SCG\S+) (\S+) (\S+) (fold|bar|flip)" ;;$""", RegexOption.MULTILINE)
+        val rows = Regex("""^\s+([a-z0-9-]+)\) echo "([A-Z][A-Z0-9-]+) (\S+) (\S+) (fold|bar|flip)" ;;$""", RegexOption.MULTILINE)
             .findAll(script).associate { it.groupValues[1] to it.groupValues.drop(2) }
         val enabled = Profiles.BUILT_IN.filter { it.enabled }
         assertEquals(enabled.map { it.id }.toSet(), rows.keys)

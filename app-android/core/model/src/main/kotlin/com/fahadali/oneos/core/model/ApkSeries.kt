@@ -34,6 +34,8 @@ enum class ApkSeries(val id: String, val label: String, val profileIds: List<Str
             Profiles.ID_A06, Profiles.ID_A07_5G, Profiles.ID_A15, Profiles.ID_A24, Profiles.ID_A25, Profiles.ID_A33, Profiles.ID_A34,
             Profiles.ID_A53, Profiles.ID_E55, Profiles.ID_S_FE_9925, Profiles.ID_S_FE_8450, Profiles.ID_S_PLUS_9925,
             Profiles.ID_S_ULTRA_9925, Profiles.ID_S_ULTRA_8450,
+            // The Infinix GT 30 Pro (OneOS port): Android 16 host, OxygenOS 16 and the AOSP systems on their One UI 8 sets.
+            Profiles.ID_GT30PRO,
             // 0.4.68: the Galaxy A55 5G and S25 FE (One UI 9), the Galaxy S22 with Snapdragon (One UI 8).
             Profiles.ID_A55, Profiles.ID_S25_FE, Profiles.ID_S_8450,
             // 0.4.70: the Galaxy M55s (One UI 8.5).

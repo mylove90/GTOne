@@ -158,6 +158,9 @@ INSTALLD_SHA=791e52c441b62944f88244a2610b9433c869c9c3916a49f43d14552de82280f2
 # InstalldExpected.SHA256_A16); One UI 8.0's table works with them too (SHA256_A16_ONEUI80).
 INSTALLD_SHA_36=a7c17883707d9b0b85e3f75f6d83cb4522ba1d120026d29308b69da968945977
 INSTALLD_OK_36="a7c17883707d9b0b85e3f75f6d83cb4522ba1d120026d29308b69da968945977 9cd356141db2861d0e3858b923cbd1baf9dc1473e62c9dac4e655379abd09b21"
+# The Infinix GT 30 Pro's table (XOS 16, InstalldExpected.SHA256_XOS16): accepted only for the Android 17 sets on an Android 16
+# host (a17_on_a16), which map each call by name and signature at runtime; never for an SDK 36 set (its baked codes differ).
+INSTALLD_SHA_XOS16=a122f596fe1995d4f0faea4aadc9c007d0bf5a3a17b7dad090cd53bdad36b531
 # 0.5.28: One UI 9.5's table (switcher/patches/host_installd_95.txt, InstalldExpected.SHA256_95; the S26
 # phones updated to One UI 9.5). Accepted only with a set whose guards.txt has RUNTIME_CODES: its
 # services_patched.jar reads the codes from this phone's table instead of carrying One UI 9.0's.
@@ -224,6 +227,7 @@ profile_info() {
         a06) echo "SM-A066 a06x MT6835 bar" ;;
         a07-5g) echo "SM-A076 a07x MT6835 bar" ;;
         a15) echo "SM-A155 a15 MT6789 bar" ;;
+        gt30pro) echo "INFINIX Infinix-X6873 MT6897 bar" ;;
         a24) echo "SM-A245 a24 MT6789 bar" ;;
         a25) echo "SM-A256 a25x s5e8825 bar" ;;
         a33) echo "SM-A336 a33x s5e8825 bar" ;;
@@ -1072,6 +1076,7 @@ profile_set() {
         "m47 hyperos-hongkong") echo hyper-hk ;;
         "m47 nothingos5-asteroids") echo nothing-a ;;
         "a15-5g oxygenos16-cph2745") echo oxygen16 ;;
+        "gt30pro oxygenos16-cph2745") echo oxygen16 ;;
         *) a17_on_a16_set "$1" "$2" ;;
     esac
 }
@@ -1090,7 +1095,7 @@ COLOROS_A16_PROFILES="s-9925 s-8450 s-plus-9925 s-plus-8450 s-ultra-9925 s-ultra
 # HyperOS 4 Global with its One UI 8 set (Profiles.HYPEROS_A16_PROFILES): the S22s and the A24, and from 0.5.75 the S23 FE.
 HYPEROS_A16_PROFILES="$S22_A16_PROFILES s-fe-9925 s-fe-8450"
 # 0.5.69: the same phones without the Tab A9s, for the AOSP-family systems' One UI 8 sets (Profiles.AOSP_A16_PROFILES).
-AOSP_A16_PROFILES="s-9925 s-8450 s-plus-9925 s-plus-8450 s-ultra-9925 s-ultra-8450 s-ultra-8450-jp s-8450-jp s-8450-dcm s-ultra-8450-dcm a24 s-fe-9925 s-fe-8450 a06 a07-5g a25 a33 m33-5g a53 e55 m55s"
+AOSP_A16_PROFILES="s-9925 s-8450 s-plus-9925 s-plus-8450 s-ultra-9925 s-ultra-8450 s-ultra-8450-jp s-8450-jp s-8450-dcm s-ultra-8450-dcm a24 s-fe-9925 s-fe-8450 a06 a07-5g a25 a33 m33-5g a53 e55 m55s gt30pro"
 a17_on_a16_set() { # <profile> <image>
     # PR #482 explicitly pairs Pixel 18 with the One UI 8 set on both Tab A9 profiles; keep this target-scoped rather than enabling all tester pairs.
     if [ "$2" = pixel18-panther ] && { [ "$1" = gta9 ] || [ "$1" = gta9wifi ]; }; then
@@ -1609,7 +1614,7 @@ check_table() { # <file> <image id>
             ok="$ok $INSTALLD_SHA_95"
             # Tester build: a set that reads the codes at runtime maps each call to One UI 8.5's or 8.0's
             # code by name and signature and refuses one the phone lacks, as it does for One UI 9.5's table.
-            a17_on_a16 "$2" && ok="$ok $INSTALLD_OK_36"
+            a17_on_a16 "$2" && ok="$ok $INSTALLD_OK_36 $INSTALLD_SHA_XOS16"
         fi
     fi
     [ -f "$f" ] || refuse "host_installd.table missing"
@@ -2025,7 +2030,9 @@ do_launch() {
     set -- $pinfo
     form=$4
     model=$(getprop ro.product.model)
-    case "$model" in "$1"*) ;; *) refuse "this phone ($model) is not a $1" ;; esac
+    # The prefix is upper case (Samsung models already are; an Infinix reads "Infinix X6873").
+    modelu=$(printf '%s' "$model" | tr 'a-z' 'A-Z')
+    case "$modelu" in "$1"*) ;; *) refuse "this phone ($model) is not a $1" ;; esac
     [ "$(getprop ro.product.device)" = "$2" ] || refuse "codename $(getprop ro.product.device), profile $M_PROFILE is $2"
     [ "$(getprop ro.soc.model)" = "$3" ] || refuse "chip $(getprop ro.soc.model), profile $M_PROFILE is $3"
     isdk=$(image_sdk "$M_IMAGE")
