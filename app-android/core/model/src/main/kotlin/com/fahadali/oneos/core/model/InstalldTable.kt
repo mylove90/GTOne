@@ -167,6 +167,15 @@ object InstalldExpected {
      */
     const val SHA256_95 = "86a30991dbd5d91aeda1726ec860b12a2d057dd7b9ca3872f32376478078a23c"
 
+    /**
+     * The Infinix GT 30 Pro's table (XOS 16, BP2A.250605.031.A3, derived on the phone 2026-12-21): AOSP Android 16's IInstalld, 56 methods.
+     * 49 of them are One UI 8.5's lines; fsverity sits one code earlier (51, 52), createOatDir takes slot 33 and the shader-cache
+     * methods 53 to 56, and Samsung's own methods are missing. Accepted only for the Android 17 images' sets ([accepted] with
+     * a17OnA16): they map each call by name and signature at runtime and refuse a method the phone lacks (OneOSInstalldCodes).
+     * An SDK 36 set carries One UI 8.5's codes and would send the wrong fsverity code here, so it is never accepted for those.
+     */
+    const val SHA256_XOS16 = "a122f596fe1995d4f0faea4aadc9c007d0bf5a3a17b7dad090cd53bdad36b531"
+
     /** The table the sets of an SDK [sdk] image carry (host_installd.txt's or host_installd_a16.txt's lines). */
     fun carried(sdk: Int): String? = when (sdk) { 37 -> SHA256; 36 -> SHA256_A16; else -> null }
 
@@ -177,7 +186,7 @@ object InstalldExpected {
      * is (root: oneos_root.sh check_table, with the same set's RUNTIME_CODES line).
      */
     fun accepted(sdk: Int, a17OnA16: Boolean = false): Set<String> = when (sdk) {
-        37 -> if (a17OnA16) setOf(SHA256, SHA256_95, SHA256_A16, SHA256_A16_ONEUI80) else setOf(SHA256, SHA256_95)
+        37 -> if (a17OnA16) setOf(SHA256, SHA256_95, SHA256_A16, SHA256_A16_ONEUI80, SHA256_XOS16) else setOf(SHA256, SHA256_95)
         36 -> setOf(SHA256_A16, SHA256_A16_ONEUI80)
         else -> emptySet()
     }

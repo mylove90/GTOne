@@ -322,6 +322,7 @@ class StageAuditTest {
         // (the line make-overlays.sh and retrofit-abi-codes.sh write).
         assertEquals(InstalldExpected.accepted(37), setOf(shVar("INSTALLD_SHA"), shVar("INSTALLD_SHA_95")))
         assertEquals(InstalldExpected.SHA256_95, shVar("INSTALLD_SHA_95"))
+        assertEquals(InstalldExpected.SHA256_XOS16, shVar("INSTALLD_SHA_XOS16"))
         val runtimeLine = shVar("RUNTIME_CODES")
         for (f in listOf("scripts/make-overlays.sh", "scripts/retrofit-abi-codes.sh")) {
             assertTrue(f, File("../../../$f").readText().contains(runtimeLine))

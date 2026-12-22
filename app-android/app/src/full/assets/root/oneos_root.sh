@@ -158,6 +158,9 @@ INSTALLD_SHA=791e52c441b62944f88244a2610b9433c869c9c3916a49f43d14552de82280f2
 # InstalldExpected.SHA256_A16); One UI 8.0's table works with them too (SHA256_A16_ONEUI80).
 INSTALLD_SHA_36=a7c17883707d9b0b85e3f75f6d83cb4522ba1d120026d29308b69da968945977
 INSTALLD_OK_36="a7c17883707d9b0b85e3f75f6d83cb4522ba1d120026d29308b69da968945977 9cd356141db2861d0e3858b923cbd1baf9dc1473e62c9dac4e655379abd09b21"
+# The Infinix GT 30 Pro's table (XOS 16, InstalldExpected.SHA256_XOS16): accepted only for the Android 17 sets on an Android 16
+# host (a17_on_a16), which map each call by name and signature at runtime; never for an SDK 36 set (its baked codes differ).
+INSTALLD_SHA_XOS16=a122f596fe1995d4f0faea4aadc9c007d0bf5a3a17b7dad090cd53bdad36b531
 # 0.5.28: One UI 9.5's table (switcher/patches/host_installd_95.txt, InstalldExpected.SHA256_95; the S26
 # phones updated to One UI 9.5). Accepted only with a set whose guards.txt has RUNTIME_CODES: its
 # services_patched.jar reads the codes from this phone's table instead of carrying One UI 9.0's.
@@ -1611,7 +1614,7 @@ check_table() { # <file> <image id>
             ok="$ok $INSTALLD_SHA_95"
             # Tester build: a set that reads the codes at runtime maps each call to One UI 8.5's or 8.0's
             # code by name and signature and refuses one the phone lacks, as it does for One UI 9.5's table.
-            a17_on_a16 "$2" && ok="$ok $INSTALLD_OK_36"
+            a17_on_a16 "$2" && ok="$ok $INSTALLD_OK_36 $INSTALLD_SHA_XOS16"
         fi
     fi
     [ -f "$f" ] || refuse "host_installd.table missing"

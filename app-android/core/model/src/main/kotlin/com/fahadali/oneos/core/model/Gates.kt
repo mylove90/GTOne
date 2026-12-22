@@ -620,9 +620,12 @@ object SwitchGates {
         // The chosen image's Android version decides the table (0.4.66: One UI 8.5/8.0 for SDK 36 images).
         // With no system chosen yet, the phone's own (0.4.85: Android 17's table was used, so every
         // One UI 8.5 phone with nothing set up, or with a stage of another file set, read "One UI was updated").
-        val sdk = image?.sdk ?: input.facts.sdk.takeIf { InstalldExpected.carried(it) != null } ?: 37
+        // A phone that is not a Samsung (the Infinix GT 30 Pro) with nothing chosen yet: its systems are the Android 17 ones on its
+        // Android 16 host, so it reads their table (not "One UI was updated" on the home screen before a system is picked).
+        val foreign = image == null && input.a17OnA16 && input.facts.nonSamsungHost
+        val sdk = if (foreign) 37 else image?.sdk ?: input.facts.sdk.takeIf { InstalldExpected.carried(it) != null } ?: 37
         // Tester build: One UI 9.5 (SDK 37, codes read at runtime) on One UI 8 takes One UI 8's tables too.
-        val a17 = Experimental.a17OnA16Pair(input.facts.sdk, image, input.a17OnA16, setId)
+        val a17 = foreign || Experimental.a17OnA16Pair(input.facts.sdk, image, input.a17OnA16, setId)
         val p = InstalldExpected.problems(input.installd, if (sdk == 36) input.expectedInstalldA16 else input.expectedInstalld, sdk, a17)
         return if (p.isEmpty()) {
             Finding(
