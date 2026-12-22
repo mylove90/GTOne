@@ -6780,6 +6780,12 @@
           "tested": false
         },
         {
+          "image": "originos7-pd2609ma",
+          "label": "OriginOS 7, vivo PD2609MA build",
+          "set": "originos-a16",
+          "tested": false
+        },
+        {
           "image": "evox17-garnet",
           "label": "Evolution X 17, Redmi Note 13 Pro build",
           "set": "evox-a16",
