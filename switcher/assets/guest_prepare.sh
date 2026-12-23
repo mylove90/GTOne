@@ -614,7 +614,12 @@ if [ "$(getprop ro.build.version.sdk)" = 36 ] &&
     A16_OUI=$(getprop ro.build.version.oneui); case "$A16_OUI" in ''|*[!0-9]*) A16_OUI=0 ;; esac
     A16_JAR=framework_patched_oneui8.jar; A16_NAME="One UI 8"
     [ "$A16_OUI" -ge 80500 ] && A16_JAR=framework_patched_oneui85.jar && A16_NAME="One UI 8.5"
-    if [ -f "$STAGE/$A16_JAR" ] && [ "${ONEOS_A16_CAMERA:-1}" = 1 ] &&
+    # The Infinix GT 30 Pro (XOS 16): its cameraserver numbers ICameraService its own way (switcher/patches/host_camera_xos16.txt),
+    # not One UI 8's, so the One UI 8 jar's calls land on other methods and every camera app force closes. Off until a set
+    # carries this phone's camera codes; ONEOS_A16_CAMERA=1 turns it on anyway.
+    A16_CAM_DEFAULT=1
+    if [ "${ONEOS_PROFILE:-}" = gt30pro ]; then A16_CAM_DEFAULT=0; fi
+    if [ -f "$STAGE/$A16_JAR" ] && [ "${ONEOS_A16_CAMERA:-$A16_CAM_DEFAULT}" = 1 ] &&
        awk -v j="$A16_JAR" '/^#/ { next } $2 == j { f = 1 } END { exit !f }' "$STAGE/guards.txt"; then
         A16_CAMERA=1
         CAM_FW=$A16_JAR
