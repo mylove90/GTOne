@@ -41,7 +41,9 @@ mounted and the guest asked for no shutdown. Otherwise the reboot return.
    threads) kept its own copy of the stage mounts (`$S/rootfs`, `rootfs/proc`,
    `rootfs/sys`), so this check rebooted. Before it, the return now unmounts
    stage mount points in every other namespace that still has them (deepest
-   first, only below the stage) and logs the namespace and process.
+   first, only below the stage) and logs the namespace and process. Stage-backed
+   binds mounted on host paths outside the stage (such as `/linkerconfig`) are
+   also detached from init's namespace before the final no-leftovers check.
 3. **Gate A, part 2.** `vold` and the other names have the pids from the
    baseline, and `init.svc_debug_pid.vold` is unchanged.
 4. **Before anything starts:** no process left in the guest's mount namespace
@@ -57,8 +59,11 @@ mounted and the guest asked for no shutdown. Otherwise the reboot return.
 7. **Display.** The composer restarted (it still held the guest's
    surfaceflinger as its client); One UI's surfaceflinger and boot animation.
 8. **Audio and the rest of zygote's onrestart list.** audioserver and the
-   audio HAL restarted, waiting for `media.audio_policy`; cameraserver, media,
-   wificond; gnss and update_engine if they ran at the switch.
+   audio HAL restarted, waiting for `media.audio_policy`. If audioserver is
+   waiting for `activity`, registration is checked after `system_server`
+   starts; a running but slow-initializing audioserver is not restarted for up
+   to 90 seconds. cameraserver, media, wificond; gnss and update_engine if
+   they ran at the switch.
 9. **Gate B.** No guest process; `vold`, SurfaceFlinger, the audio services and
    installd registered; vold, keystore2, servicemanager, hwservicemanager,
    logd, lmkd and installd running if they were. Other `init.svc.*`

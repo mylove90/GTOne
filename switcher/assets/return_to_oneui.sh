@@ -735,6 +735,26 @@ echo "Mounts left under $STAGE_ROOT: $(grep -c " $STAGE_ROOT/" /proc/mounts)"
 # The tmpfs behind guest_prepare's system_ext overlay (outside the rootfs).
 umnt -l /data/local/tmp/oneos/system_ext_ov || true
 
+# guest_prepare can bind a stage file onto a host path outside $STAGE_ROOT
+# (for example /linkerconfig/ld.config.txt). Those mounts are not covered by
+# the stage-tree unmount above, and init's namespace is skipped below.
+if [ -n "$BB" ]; then
+    r=0
+    while [ $r -lt 4 ]; do
+        mps=$(awk -v r="/local/tmp/oneos/" 'index($4, r) == 1 {print $5}' /proc/1/mountinfo | sort -r -u)
+        [ -n "$mps" ] || break
+        printf '%s\n' "$mps" | while IFS= read -r mp; do
+            [ -n "$mp" ] || continue
+            in_init_ns "$BB" mount --make-private "$mp" 2>/dev/null ||
+                { echo "!!! could not make stage-backed init mount private: $mp"; continue; }
+            in_init_ns "$BB" umount -l "$mp" 2>/dev/null &&
+                echo "Removed stage-backed init mount: $mp" ||
+                echo "!!! could not unmount stage-backed init mount: $mp"
+        done
+        r=$((r + 1))
+    done
+fi
+
 # The return reboots unless ONEOS_RETURN_MODE=inplace and everything the
 # in-place return relies on is there. In place is only ever attempted with the
 # baseline of this very boot and with no stage mount or bridge left; a guest
@@ -1476,21 +1496,38 @@ setprop ctl.start audioserver
 # register in 20 s and the failsafe rebooted (temp root lost). Once more from a clean state before that: both
 # stopped, the HAL started alone, then the audioserver.
 AUDIO_LATE=0
+# GT30 logs recorded the guest audioserver taking 39.6 s to initialize; do not
+# reset a running One UI audioserver after the first 20 s registration check.
+AUDIO_WAIT=90
+audio_restart_once() {
+    [ -n "$AHAL" ] || AHAL=$(getprop | sed -n 's/^\[init\.svc\.\(vendor\.audio-hal[^]]*\)\]: \[\(running\|restarting\)\]$/\1/p' | tr '\n' ' ')
+    setprop ctl.stop audioserver
+    for s in $AHAL; do setprop ctl.stop $s; done
+    sleep 2
+    for s in $AHAL; do setprop ctl.start $s; done
+    sleep 1
+    setprop ctl.start audioserver
+}
 if ! wait_found media.audio_policy 20; then
     if audio_waits_for_activity; then
         AUDIO_LATE=1
         say "audio: One UI's audioserver is up and waits for the activity service; the policy service is checked after system_server starts"
     else
-        say "audio: One UI's audioserver did not register in 20 s (audioserver $(getprop init.svc.audioserver), HAL ${AHAL:-?}); both once more"
-        [ -n "$AHAL" ] || AHAL=$(getprop | sed -n 's/^\[init\.svc\.\(vendor\.audio-hal[^]]*\)\]: \[\(running\|restarting\)\]$/\1/p' | tr '\n' ' ')
-        setprop ctl.stop audioserver
-        for s in $AHAL; do setprop ctl.stop $s; done
-        sleep 2
-        for s in $AHAL; do setprop ctl.start $s; done
-        sleep 1
-        setprop ctl.start audioserver
-        wait_found media.audio_policy 20 || failsafe "One UI's audioserver did not register (also after a second start)"
-        say "audio: One UI's audioserver registered at the second start"
+        say "audio: One UI's audioserver did not register in 20 s (audioserver $(getprop init.svc.audioserver), HAL ${AHAL:-?})"
+        if [ "$(getprop init.svc.audioserver)" = running ] && [ -n "$(pidof audioserver)" ]; then
+            say "audio: audioserver is still initializing; waiting ${AUDIO_WAIT}s before any restart"
+            if wait_found media.audio_policy "$AUDIO_WAIT"; then
+                say "audio: One UI's audioserver registered without a restart"
+            else
+                audio_restart_once
+                wait_found media.audio_policy "$AUDIO_WAIT" || failsafe "One UI's audioserver did not register (also after a second start)"
+                say "audio: One UI's audioserver registered at the second start"
+            fi
+        else
+            audio_restart_once
+            wait_found media.audio_policy "$AUDIO_WAIT" || failsafe "One UI's audioserver did not register (also after a second start)"
+            say "audio: One UI's audioserver registered at the second start"
+        fi
     fi
 fi
 # The camera HALs first (0.4.38): the guest's Samsung Camera drove them for the
@@ -1601,7 +1638,7 @@ done
 say "One UI's system_server $ss"
 if [ "$AUDIO_LATE" = 1 ]; then
     # system_server registers "activity" early; the audioserver then registers its policy service (AudioService waits for it).
-    wait_found media.audio_policy 60 || failsafe "One UI's audioserver did not register after system_server started"
+    wait_found media.audio_policy "$AUDIO_WAIT" || failsafe "One UI's audioserver did not register after system_server started"
     say "audio: the policy service registered after system_server started"
 fi
 t=0; up=0
