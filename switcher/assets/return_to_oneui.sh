@@ -887,6 +887,16 @@ wait_found() { # <name> <seconds>
     return 1
 }
 
+# 2026-12 (Infinix GT 30 Pro, XOS 16, logs 0610fad3eb9b4bef): an AOSP audioserver (MediaTek/Transsion) does not register its policy
+# service until the framework's "activity" service exists ("ServiceManagerCppClient: Waited one second for activity" every second);
+# One UI's audioserver does not wait for it. The return starts audio before the framework (the framework waits for audio), so
+# waiting for the policy service here timed out and the failsafe rebooted every return (then a hung shutdown, reboot -f).
+# audio_waits_for_activity: audioserver is running, AudioFlinger is registered, "activity" is not: the policy service is
+# checked after system_server has started instead (AUDIO_LATE, below).
+service_found() { timeout 3 service check "$1" 2>/dev/null | grep -q ': found'; }
+audio_waits_for_activity() {
+    [ "$(getprop init.svc.audioserver)" = running ] && service_found media.audio_flinger && ! service_found activity
+}
 # The return wakelock was acquired before the outgoing framework was stopped;
 # it is released when One UI is up.
 say "In-place return (baseline: $(cat "$BASE/kmsg" 2>/dev/null); SELinux at the return: ${SE_AT_RETURN:-unreadable}, now $(getenforce 2>/dev/null))"
@@ -1465,17 +1475,23 @@ setprop ctl.start audioserver
 # 0.5.63 (A36 ColorOS pr456test5): after an audio HAL restart loop in the session One UI's audioserver did not
 # register in 20 s and the failsafe rebooted (temp root lost). Once more from a clean state before that: both
 # stopped, the HAL started alone, then the audioserver.
+AUDIO_LATE=0
 if ! wait_found media.audio_policy 20; then
-    say "audio: One UI's audioserver did not register in 20 s (audioserver $(getprop init.svc.audioserver), HAL ${AHAL:-?}); both once more"
-    [ -n "$AHAL" ] || AHAL=$(getprop | sed -n 's/^\[init\.svc\.\(vendor\.audio-hal[^]]*\)\]: \[\(running\|restarting\)\]$/\1/p' | tr '\n' ' ')
-    setprop ctl.stop audioserver
-    for s in $AHAL; do setprop ctl.stop $s; done
-    sleep 2
-    for s in $AHAL; do setprop ctl.start $s; done
-    sleep 1
-    setprop ctl.start audioserver
-    wait_found media.audio_policy 20 || failsafe "One UI's audioserver did not register (also after a second start)"
-    say "audio: One UI's audioserver registered at the second start"
+    if audio_waits_for_activity; then
+        AUDIO_LATE=1
+        say "audio: One UI's audioserver is up and waits for the activity service; the policy service is checked after system_server starts"
+    else
+        say "audio: One UI's audioserver did not register in 20 s (audioserver $(getprop init.svc.audioserver), HAL ${AHAL:-?}); both once more"
+        [ -n "$AHAL" ] || AHAL=$(getprop | sed -n 's/^\[init\.svc\.\(vendor\.audio-hal[^]]*\)\]: \[\(running\|restarting\)\]$/\1/p' | tr '\n' ' ')
+        setprop ctl.stop audioserver
+        for s in $AHAL; do setprop ctl.stop $s; done
+        sleep 2
+        for s in $AHAL; do setprop ctl.start $s; done
+        sleep 1
+        setprop ctl.start audioserver
+        wait_found media.audio_policy 20 || failsafe "One UI's audioserver did not register (also after a second start)"
+        say "audio: One UI's audioserver registered at the second start"
+    fi
 fi
 # The camera HALs first (0.4.38): the guest's Samsung Camera drove them for the
 # whole session and the camera worker set their fold posture; One UI's camera
@@ -1510,6 +1526,7 @@ if [ -n "$GUEST_DEV" ]; then
 fi
 [ $g = 0 ] || failsafe "$g guest processes still running"
 for name in vold SurfaceFlinger media.audio_policy media.audio_flinger installd; do
+    [ "$AUDIO_LATE" = 1 ] && [ "$name" = media.audio_policy ] && continue
     wait_found "$name" 5 || failsafe "$name is not registered"
 done
 for svc in vold keystore2 servicemanager hwservicemanager logd lmkd installd; do
@@ -1582,6 +1599,11 @@ while [ $t -lt 60 ]; do
 done
 [ -n "$ss" ] || failsafe "One UI's system_server did not start in 60 s (zygote: $(getprop init.svc.zygote))"
 say "One UI's system_server $ss"
+if [ "$AUDIO_LATE" = 1 ]; then
+    # system_server registers "activity" early; the audioserver then registers its policy service (AudioService waits for it).
+    wait_found media.audio_policy 60 || failsafe "One UI's audioserver did not register after system_server started"
+    say "audio: the policy service registered after system_server started"
+fi
 t=0; up=0
 while :; do
     sleep 2; t=$((t + 2))
