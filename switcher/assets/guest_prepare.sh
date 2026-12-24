@@ -11829,7 +11829,7 @@ function emit() {
     print "namespace.com_android_nfcservices.permitted.paths += /system/${LIB}"
     print "namespace.com_android_nfcservices.permitted.paths += /system_ext/${LIB}"
     print "namespace.com_android_nfcservices.links = default"
-    print "namespace.com_android_nfcservices.link.default.shared_libs = libbinder_ndk.so:libc.so:libdl.so:libm.so:liblog.so:libdl_android.so"
+    print "namespace.com_android_nfcservices.link.default.shared_libs = libbinder_ndk.so:libc.so:libdl.so:libm.so:liblog.so:libdl_android.so:libnativehelper.so"
 }
 /^\[[^]]*\]$/ {
     if (sec == "system" && !done) { emit(); done = 1 }

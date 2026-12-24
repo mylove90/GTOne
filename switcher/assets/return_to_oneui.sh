@@ -745,6 +745,11 @@ if [ -n "$BB" ]; then
         [ -n "$mps" ] || break
         printf '%s\n' "$mps" | while IFS= read -r mp; do
             [ -n "$mp" ] || continue
+            if [ "$mp" = /data/adb/ksu/.allowlist ] &&
+               [ -f "$S/tmp/guest_runtime_baseline/allowlist.protected" ]; then
+                echo "Preserving protected KernelSU allowlist mount for return audit: $mp"
+                continue
+            fi
             in_init_ns "$BB" mount --make-private "$mp" 2>/dev/null ||
                 { echo "!!! could not make stage-backed init mount private: $mp"; continue; }
             in_init_ns "$BB" umount -l "$mp" 2>/dev/null &&
@@ -764,6 +769,12 @@ MODE=${ONEOS_RETURN_MODE:-reboot}
 v=$(cat $S/host_input_booster 2>/dev/null)
 case "$v" in 0|1) echo "$v" > /sys/class/input_booster/enable_event 2>/dev/null && echo "Touch booster: back to One UI's $v" ;; esac
 rm -f $S/host_input_booster
+if [ -f /data/local/tmp/oneos/data/oneos_root/enabled ]; then
+    if ! STAGE=/data/local/tmp/oneos /system/bin/sh /data/local/tmp/oneos/guest_runtime.sh verify-return; then
+        echo "Guest full-stack runtime: return audit failed; reboot fallback"
+        MODE=reboot
+    fi
+fi
 if [ "$MODE" = inplace ]; then
     RP=""
     for c in /data/adb/ksu/bin/resetprop /data/adb/ap/bin/resetprop /debug_ramdisk/resetprop /sbin/resetprop; do
@@ -783,12 +794,6 @@ if [ "$MODE" = inplace ]; then
     fi
 fi
 
-if [ -f /data/local/tmp/oneos/data/oneos_root/enabled ]; then
-    if ! STAGE=/data/local/tmp/oneos /system/bin/sh /data/local/tmp/oneos/guest_runtime.sh verify-return; then
-        echo "Guest full-stack runtime: return audit failed; reboot fallback"
-        MODE=reboot
-    fi
-fi
 # OneOS: return by rebooting unless asked otherwise. Restarting One UI in place
 # after a session left one of its decompressed APEXes unreadable every time
 # (NFC, uwb, wifi): SIGBUS crash loops, RescueParty, and once an ext4

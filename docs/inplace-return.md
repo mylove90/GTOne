@@ -44,6 +44,8 @@ mounted and the guest asked for no shutdown. Otherwise the reboot return.
    first, only below the stage) and logs the namespace and process. Stage-backed
    binds mounted on host paths outside the stage (such as `/linkerconfig`) are
    also detached from init's namespace before the final no-leftovers check.
+   The protected KernelSU allowlist bind is left for the full-stack runtime
+   audit to verify and unmount before the in-place eligibility check.
 3. **Gate A, part 2.** `vold` and the other names have the pids from the
    baseline, and `init.svc_debug_pid.vold` is unchanged.
 4. **Before anything starts:** no process left in the guest's mount namespace
