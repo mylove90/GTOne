@@ -922,6 +922,11 @@ service_found() { timeout 3 service check "$1" 2>/dev/null | grep -q ': found'; 
 audio_waits_for_activity() {
     [ "$(getprop init.svc.audioserver)" = running ] && service_found media.audio_flinger && ! service_found activity
 }
+# On non-Samsung hosts, audioserver registers its policy service after system_server starts.
+host_is_samsung() {
+    case "$(getprop ro.product.manufacturer | tr 'A-Z' 'a-z')" in samsung) return 0 ;; esac
+    return 1
+}
 # The return wakelock was acquired before the outgoing framework was stopped;
 # it is released when One UI is up.
 say "In-place return (baseline: $(cat "$BASE/kmsg" 2>/dev/null); SELinux at the return: ${SE_AT_RETURN:-unreadable}, now $(getenforce 2>/dev/null))"
@@ -1513,7 +1518,11 @@ audio_restart_once() {
     sleep 1
     setprop ctl.start audioserver
 }
-if ! wait_found media.audio_policy 20; then
+if ! host_is_samsung; then
+    AUDIO_LATE=1
+    say "audio: non-Samsung host; checking audio services after system_server starts"
+fi
+if [ "$AUDIO_LATE" != 1 ] && ! wait_found media.audio_policy 20; then
     if audio_waits_for_activity; then
         AUDIO_LATE=1
         say "audio: One UI's audioserver is up and waits for the activity service; the policy service is checked after system_server starts"
@@ -1568,7 +1577,9 @@ if [ -n "$GUEST_DEV" ]; then
 fi
 [ $g = 0 ] || failsafe "$g guest processes still running"
 for name in vold SurfaceFlinger media.audio_policy media.audio_flinger installd; do
-    [ "$AUDIO_LATE" = 1 ] && [ "$name" = media.audio_policy ] && continue
+    if [ "$AUDIO_LATE" = 1 ]; then
+        case "$name" in media.audio_policy|media.audio_flinger) continue ;; esac
+    fi
     wait_found "$name" 5 || failsafe "$name is not registered"
 done
 for svc in vold keystore2 servicemanager hwservicemanager logd lmkd installd; do
@@ -1642,9 +1653,11 @@ done
 [ -n "$ss" ] || failsafe "One UI's system_server did not start in 60 s (zygote: $(getprop init.svc.zygote))"
 say "One UI's system_server $ss"
 if [ "$AUDIO_LATE" = 1 ]; then
-    # system_server registers "activity" early; the audioserver then registers its policy service (AudioService waits for it).
+    # On non-Samsung hosts the audioserver can wait for "activity"; check both
+    # audio services after system_server gives it the framework service it needs.
+    wait_found media.audio_flinger "$AUDIO_WAIT" || failsafe "One UI's AudioFlinger did not register after system_server started"
     wait_found media.audio_policy "$AUDIO_WAIT" || failsafe "One UI's audioserver did not register after system_server started"
-    say "audio: the policy service registered after system_server started"
+    say "audio: AudioFlinger and the policy service registered after system_server started"
 fi
 t=0; up=0
 while :; do

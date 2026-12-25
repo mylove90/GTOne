@@ -61,11 +61,12 @@ mounted and the guest asked for no shutdown. Otherwise the reboot return.
 7. **Display.** The composer restarted (it still held the guest's
    surfaceflinger as its client); One UI's surfaceflinger and boot animation.
 8. **Audio and the rest of zygote's onrestart list.** audioserver and the
-   audio HAL restarted, waiting for `media.audio_policy`. If audioserver is
-   waiting for `activity`, registration is checked after `system_server`
-   starts; a running but slow-initializing audioserver is not restarted for up
-   to 90 seconds. cameraserver, media, wificond; gnss and update_engine if
-   they ran at the switch.
+   audio HAL restarted. On Samsung hosts, `media.audio_policy` is checked
+   immediately; on other hosts, audio service checks are deferred until
+   `system_server` starts so audioserver can register after `activity` appears.
+   A running but slow-initializing audioserver is not restarted for up to 90
+   seconds. cameraserver, media, wificond; gnss and update_engine if they ran
+   at the switch.
 9. **Gate B.** No guest process; `vold`, SurfaceFlinger, the audio services and
    installd registered; vold, keystore2, servicemanager, hwservicemanager,
    logd, lmkd and installd running if they were. Other `init.svc.*`
