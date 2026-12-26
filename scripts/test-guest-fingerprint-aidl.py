@@ -102,6 +102,13 @@ class GuestFingerprintTest(unittest.TestCase):
         self.assertIn('feature name="android.hardware.fingerprint"', PREPARE)
         self.assertIn('feature name="android.hardware.biometrics.face"', PREPARE)
 
+    def test_gt30pro_has_transsion_udfps_coordinate_fallback(self):
+        self.assertIn('[ "${ONEOS_PROFILE:-}" = gt30pro ]', PREPARE)
+        self.assertIn('/odm/etc/vconfig/tran_fp/tran_fp_project_info.json', PREPARE)
+        self.assertIn('"tran_fp_offset_x1"', PREPARE)
+        self.assertIn('"tran_fp_offset_y1"', PREPARE)
+        self.assertIn('ONEOS_GT30_UDFPS_RADIUS:-98', PREPARE)
+
 
 if __name__ == "__main__":
     unittest.main()

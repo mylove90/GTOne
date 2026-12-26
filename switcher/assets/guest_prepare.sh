@@ -7196,7 +7196,27 @@ if [ "${ONEOS_GUEST_BIOMETRICS:-1}" = 1 ] && grep -q '^# biometric-remove guard'
     # The guest's /data/system (BIO_DST is its users/0: one level up was users/, where OneOSUdfps never looked).
     UFILE=$STAGE/data/system/oneos_udfps
     rm -f "$UFILE" "$STAGE/data/system/users/oneos_udfps"
-    if [ -n "$UPOS" ] && [ -n "$UGEO" ]; then
+    UXYR=''
+    # Infinix GT30 Pro (X6873): the ODM project config publishes the
+    # under-display optical sensor center directly. Its sysfs exposes no
+    # Samsung-compatible fingerprint/position node, so use the X6873
+    # config instead. ONEOS_GT30_UDFPS_RADIUS can be used to tune the
+    # guest's tap area; 98 px is 5 mm at this panel's 480 dpi.
+    if [ "${ONEOS_PROFILE:-}" = gt30pro ] &&
+       [ -f /odm/etc/vconfig/tran_fp/tran_fp_project_info.json ]; then
+        GTX=$(sed -n 's/.*"tran_fp_offset_x1"[[:space:]]*:[[:space:]]*"\([0-9]\+\)".*/\1/p' \
+            /odm/etc/vconfig/tran_fp/tran_fp_project_info.json 2>/dev/null | head -n 1)
+        GTY=$(sed -n 's/.*"tran_fp_offset_y1"[[:space:]]*:[[:space:]]*"\([0-9]\+\)".*/\1/p' \
+            /odm/etc/vconfig/tran_fp/tran_fp_project_info.json 2>/dev/null | head -n 1)
+        GTR=${ONEOS_GT30_UDFPS_RADIUS:-98}
+        if printf '%s %s %s' "$GTX" "$GTY" "$GTR" | grep -Eq '^[0-9]+ [0-9]+ [0-9]+$' &&
+           [ "$GTX" -gt 0 ] && [ "$GTY" -gt 0 ] && [ "$GTR" -gt 10 ] &&
+           [ "$GTX" -lt 10000 ] && [ "$GTY" -lt 10000 ] && [ "$GTR" -lt 1000 ]; then
+            UXYR="$GTX $GTY $GTR"
+            echo "Guest biometrics: GT30 Pro Transsion sensor center from tran_fp_project_info.json ($UXYR)"
+        fi
+    fi
+    if [ -z "$UXYR" ] && [ -n "$UPOS" ] && [ -n "$UGEO" ]; then
         UXYR=$(echo "$UPOS $UGEO" | awk '{ n = split($1, p, ","); w = $2; h = $3; dpi = $4;
             if (n < 6 || w < 100 || h < 100 || dpi < 100) exit; ppm = dpi / 25.4;
             x = int(w / 2 + p[2] * ppm + 0.5); y = int(h - (p[1] + p[4] / 2) * ppm + 0.5); r = int(p[5] / 2 * ppm + 0.5);
