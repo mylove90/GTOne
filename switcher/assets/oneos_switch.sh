@@ -7734,6 +7734,12 @@ if [ "$RETURN_MAX" -gt 0 ]; then
                         # 55af6cc8: compass and camera did not work, and nothing in the logs told why).
                         timeout 15 $BB nsenter -t \$SFP -m /system/bin/sh /data/oneos_genv.sh /system/bin/dumpsys sensorservice > \$D/sensors.txt 2>&1
                         timeout 15 $BB nsenter -t \$SFP -m /system/bin/sh /data/oneos_genv.sh /system/bin/dumpsys media.camera > \$D/camera.txt 2>&1
+                        # Fingerprint and audio as the guest sees them (Infinix GT 30 Pro, 2026-12-23: the guest's fingerprint setup puts the sensor on the
+                        # back of the phone, and mp3 playback stops every 2 to 3 seconds). Start the music in the first minute so this dump finds it playing.
+                        timeout 15 $BB nsenter -t \$SFP -m /system/bin/sh /data/oneos_genv.sh /system/bin/dumpsys fingerprint > \$D/fingerprint.txt 2>&1
+                        timeout 15 $BB nsenter -t \$SFP -m /system/bin/sh /data/oneos_genv.sh /system/bin/dumpsys biometric > \$D/biometric.txt 2>&1
+                        timeout 15 $BB nsenter -t \$SFP -m /system/bin/sh /data/oneos_genv.sh /system/bin/dumpsys media.audio_flinger > \$D/audio_flinger.txt 2>&1
+                        timeout 15 $BB nsenter -t \$SFP -m /system/bin/sh /data/oneos_genv.sh /system/bin/dumpsys media.audio_policy > \$D/audio_policy.txt 2>&1
                         # Video encoders as the guest sees them (11-20 report 193e52c2, A56 on Nothing OS: video
                         # recording still used the guest's software AVC encoder, which crashed, with the software
                         # ones ranked last; the phone's Codec2 store answered 'createComponent -- transaction failed').

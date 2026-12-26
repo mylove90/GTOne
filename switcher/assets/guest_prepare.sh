@@ -11812,6 +11812,53 @@ pass == 2 {
         echo "!!! WARNING: guest linker config not made ($(head -c 300 "$STAGE/ld.config.guest.log" 2>/dev/null)); One UI's stays"
     fi
 fi
+# XOS 16 on the GT 30 Pro has no com_android_nfcservices namespace because its
+# own NFC module ships no native libraries. The guest's nfcservices APEX does
+# ship libnfc_nci_jni.so; without this guest-only namespace com.android.nfc
+# crash-loops with "library ... not found".
+if [ -f "$STAGE/nfcservices_payload.img" ] && [ -f "$GLD" ] &&
+   ! grep -q 'namespace\.com_android_nfcservices\.' "$STAGE/ld.config.guest.txt" 2>/dev/null; then
+    [ -f "$STAGE/ld.config.guest.txt" ] || cp "$GLD" "$STAGE/ld.config.guest.txt"
+    if $BB awk '
+function emit() {
+    print "namespace.default.link.com_android_nfcservices.shared_libs = libnfc_nci_jni.so"
+    print "namespace.com_android_nfcservices.isolated = true"
+    print "namespace.com_android_nfcservices.visible = true"
+    print "namespace.com_android_nfcservices.search.paths = /apex/com.android.nfcservices/${LIB}"
+    print "namespace.com_android_nfcservices.permitted.paths = /apex/com.android.nfcservices/${LIB}"
+    print "namespace.com_android_nfcservices.permitted.paths += /system/${LIB}"
+    print "namespace.com_android_nfcservices.permitted.paths += /system_ext/${LIB}"
+    print "namespace.com_android_nfcservices.links = default"
+    print "namespace.com_android_nfcservices.link.default.shared_libs = libbinder_ndk.so:libc.so:libdl.so:libm.so:liblog.so:libdl_android.so:libnativehelper.so"
+}
+/^\[[^]]*\]$/ {
+    if (sec == "system" && !done) { emit(); done = 1 }
+    sec = substr($0, 2, length($0) - 2)
+    print; next
+}
+sec == "system" {
+    if (/^additional\.namespaces *=/ && $0 !~ /com_android_nfcservices/) { sub(/ *$/, ""); print $0 ",com_android_nfcservices"; next }
+    if (/^namespace\.default\.links *=/ && $0 !~ /com_android_nfcservices/) { sub(/ *$/, ""); print $0 ",com_android_nfcservices"; next }
+    if (/^namespace\.com_android_nfcservices\./) next
+    print; next
+}
+{ print }
+END { if (sec == "system" && !done) emit() }
+' "$STAGE/ld.config.guest.txt" > "$STAGE/ld.config.guest.nfc" &&
+        grep -q 'namespace.com_android_nfcservices.search.paths' "$STAGE/ld.config.guest.nfc" &&
+        mv -f "$STAGE/ld.config.guest.nfc" "$STAGE/ld.config.guest.txt" &&
+        chmod 644 "$STAGE/ld.config.guest.txt" &&
+        { $BB chcon "$(ls -Z "$GLD" | $BB awk '{print $1}')" "$STAGE/ld.config.guest.txt" 2>/dev/null || true; }; then
+        $BB umount -l "$GLD" 2>/dev/null || true
+        if $BB mount --bind "$STAGE/ld.config.guest.txt" "$GLD"; then
+            echo "Guest linker config: added com_android_nfcservices namespace (libnfc_nci_jni.so)"
+        else
+            echo "!!! WARNING: could not bind NFC-patched ld.config.guest.txt onto $GLD"
+        fi
+    else
+        echo "!!! WARNING: could not add com_android_nfcservices linker namespace; NFC stays off"
+    fi
+fi
 # When HIDL VaultKeeper (libvkmanager.so + vendor.samsung.hardware.security.vaultkeeper@2.0.so)
 # was supplied in /system/lib64, allow com_android_bt (isolated APEX linker namespace for
 # com.android.bluetooth) to resolve vaultkeeper@2.0.so and its HIDL deps from the default namespace.

@@ -495,6 +495,20 @@ in_init_ns() {
     else nsenter -t 1 -m -- "$@"; fi
 }
 zs_bound() { awk -v m="$1" '$5 == m { f = 1 } END { exit !f }' /proc/1/mountinfo 2>/dev/null; }
+# On XOS 16, the guest zygote can leave stale socket_device-labelled socket
+# nodes behind after its bind mount is removed. Init may be denied unlinking
+# them, so remove only unbound zygote sockets before One UI starts its zygote.
+drop_stale_zygote_sockets() {
+    for zsock in /dev/socket/zygote /dev/socket/usap_pool_primary /dev/socket/zygote_secondary /dev/socket/usap_pool_secondary; do
+        [ -e "$zsock" ] || continue
+        zs_bound "$zsock" && continue
+        if ls -dZ "$zsock" 2>/dev/null | grep -q ':socket_device:'; then
+            in_init_ns rm -f "$zsock" 2>/dev/null || rm -f "$zsock" 2>/dev/null
+            if [ -e "$zsock" ]; then echo "Could not remove the guest's stale $zsock (label socket_device)"
+            else echo "Removed the guest's stale $zsock (label socket_device; One UI's init may not unlink it)"; fi
+        fi
+    done
+}
 zs_left=""
 for f in /dev/socket/zygote /dev/socket/usap_pool_primary; do
     n=0
@@ -505,6 +519,7 @@ for f in /dev/socket/zygote /dev/socket/usap_pool_primary; do
     if zs_bound "$f"; then zs_left="$zs_left $f"
     elif [ $n -gt 0 ]; then echo "Took the guest zygote's bind off $f"; fi
 done
+drop_stale_zygote_sockets
 if [ -n "$zs_left" ]; then
     echo "!!! still bound:$zs_left (One UI's zygote could not make its sockets); rebooting"
     ONEOS_RETURN_MODE=reboot
@@ -735,6 +750,31 @@ echo "Mounts left under $STAGE_ROOT: $(grep -c " $STAGE_ROOT/" /proc/mounts)"
 # The tmpfs behind guest_prepare's system_ext overlay (outside the rootfs).
 umnt -l /data/local/tmp/oneos/system_ext_ov || true
 
+# guest_prepare can bind a stage file onto a host path outside $STAGE_ROOT
+# (for example /linkerconfig/ld.config.txt). Those mounts are not covered by
+# the stage-tree unmount above, and init's namespace is skipped below.
+if [ -n "$BB" ]; then
+    r=0
+    while [ $r -lt 4 ]; do
+        mps=$(awk -v r="/local/tmp/oneos/" 'index($4, r) == 1 {print $5}' /proc/1/mountinfo | sort -r -u)
+        [ -n "$mps" ] || break
+        printf '%s\n' "$mps" | while IFS= read -r mp; do
+            [ -n "$mp" ] || continue
+            if [ "$mp" = /data/adb/ksu/.allowlist ] &&
+               [ -f "$S/tmp/guest_runtime_baseline/allowlist.protected" ]; then
+                echo "Preserving protected KernelSU allowlist mount for return audit: $mp"
+                continue
+            fi
+            in_init_ns "$BB" mount --make-private "$mp" 2>/dev/null ||
+                { echo "!!! could not make stage-backed init mount private: $mp"; continue; }
+            in_init_ns "$BB" umount -l "$mp" 2>/dev/null &&
+                echo "Removed stage-backed init mount: $mp" ||
+                echo "!!! could not unmount stage-backed init mount: $mp"
+        done
+        r=$((r + 1))
+    done
+fi
+
 # The return reboots unless ONEOS_RETURN_MODE=inplace and everything the
 # in-place return relies on is there. In place is only ever attempted with the
 # baseline of this very boot and with no stage mount or bridge left; a guest
@@ -744,6 +784,12 @@ MODE=${ONEOS_RETURN_MODE:-reboot}
 v=$(cat $S/host_input_booster 2>/dev/null)
 case "$v" in 0|1) echo "$v" > /sys/class/input_booster/enable_event 2>/dev/null && echo "Touch booster: back to One UI's $v" ;; esac
 rm -f $S/host_input_booster
+if [ -f /data/local/tmp/oneos/data/oneos_root/enabled ]; then
+    if ! STAGE=/data/local/tmp/oneos /system/bin/sh /data/local/tmp/oneos/guest_runtime.sh verify-return; then
+        echo "Guest full-stack runtime: return audit failed; reboot fallback"
+        MODE=reboot
+    fi
+fi
 if [ "$MODE" = inplace ]; then
     RP=""
     for c in /data/adb/ksu/bin/resetprop /data/adb/ap/bin/resetprop /debug_ramdisk/resetprop /sbin/resetprop; do
@@ -763,12 +809,6 @@ if [ "$MODE" = inplace ]; then
     fi
 fi
 
-if [ -f /data/local/tmp/oneos/data/oneos_root/enabled ]; then
-    if ! STAGE=/data/local/tmp/oneos /system/bin/sh /data/local/tmp/oneos/guest_runtime.sh verify-return; then
-        echo "Guest full-stack runtime: return audit failed; reboot fallback"
-        MODE=reboot
-    fi
-fi
 # OneOS: return by rebooting unless asked otherwise. Restarting One UI in place
 # after a session left one of its decompressed APEXes unreadable every time
 # (NFC, uwb, wifi): SIGBUS crash loops, RescueParty, and once an ext4
@@ -887,6 +927,21 @@ wait_found() { # <name> <seconds>
     return 1
 }
 
+# 2026-12 (Infinix GT 30 Pro, XOS 16, logs 0610fad3eb9b4bef): an AOSP audioserver (MediaTek/Transsion) does not register its policy
+# service until the framework's "activity" service exists ("ServiceManagerCppClient: Waited one second for activity" every second);
+# One UI's audioserver does not wait for it. The return starts audio before the framework (the framework waits for audio), so
+# waiting for the policy service here timed out and the failsafe rebooted every return (then a hung shutdown, reboot -f).
+# audio_waits_for_activity: audioserver is running, AudioFlinger is registered, "activity" is not: the policy service is
+# checked after system_server has started instead (AUDIO_LATE, below).
+service_found() { timeout 3 service check "$1" 2>/dev/null | grep -q ': found'; }
+audio_waits_for_activity() {
+    [ "$(getprop init.svc.audioserver)" = running ] && service_found media.audio_flinger && ! service_found activity
+}
+# On non-Samsung hosts, audioserver registers its policy service after system_server starts.
+host_is_samsung() {
+    case "$(getprop ro.product.manufacturer | tr 'A-Z' 'a-z')" in samsung) return 0 ;; esac
+    return 1
+}
 # The return wakelock was acquired before the outgoing framework was stopped;
 # it is released when One UI is up.
 say "In-place return (baseline: $(cat "$BASE/kmsg" 2>/dev/null); SELinux at the return: ${SE_AT_RETURN:-unreadable}, now $(getenforce 2>/dev/null))"
@@ -1465,8 +1520,11 @@ setprop ctl.start audioserver
 # 0.5.63 (A36 ColorOS pr456test5): after an audio HAL restart loop in the session One UI's audioserver did not
 # register in 20 s and the failsafe rebooted (temp root lost). Once more from a clean state before that: both
 # stopped, the HAL started alone, then the audioserver.
-if ! wait_found media.audio_policy 20; then
-    say "audio: One UI's audioserver did not register in 20 s (audioserver $(getprop init.svc.audioserver), HAL ${AHAL:-?}); both once more"
+AUDIO_LATE=0
+# GT30 logs recorded the guest audioserver taking 39.6 s to initialize; do not
+# reset a running One UI audioserver after the first 20 s registration check.
+AUDIO_WAIT=90
+audio_restart_once() {
     [ -n "$AHAL" ] || AHAL=$(getprop | sed -n 's/^\[init\.svc\.\(vendor\.audio-hal[^]]*\)\]: \[\(running\|restarting\)\]$/\1/p' | tr '\n' ' ')
     setprop ctl.stop audioserver
     for s in $AHAL; do setprop ctl.stop $s; done
@@ -1474,8 +1532,32 @@ if ! wait_found media.audio_policy 20; then
     for s in $AHAL; do setprop ctl.start $s; done
     sleep 1
     setprop ctl.start audioserver
-    wait_found media.audio_policy 20 || failsafe "One UI's audioserver did not register (also after a second start)"
-    say "audio: One UI's audioserver registered at the second start"
+}
+if ! host_is_samsung; then
+    AUDIO_LATE=1
+    say "audio: non-Samsung host; checking audio services after system_server starts"
+fi
+if [ "$AUDIO_LATE" != 1 ] && ! wait_found media.audio_policy 20; then
+    if audio_waits_for_activity; then
+        AUDIO_LATE=1
+        say "audio: One UI's audioserver is up and waits for the activity service; the policy service is checked after system_server starts"
+    else
+        say "audio: One UI's audioserver did not register in 20 s (audioserver $(getprop init.svc.audioserver), HAL ${AHAL:-?})"
+        if [ "$(getprop init.svc.audioserver)" = running ] && [ -n "$(pidof audioserver)" ]; then
+            say "audio: audioserver is still initializing; waiting ${AUDIO_WAIT}s before any restart"
+            if wait_found media.audio_policy "$AUDIO_WAIT"; then
+                say "audio: One UI's audioserver registered without a restart"
+            else
+                audio_restart_once
+                wait_found media.audio_policy "$AUDIO_WAIT" || failsafe "One UI's audioserver did not register (also after a second start)"
+                say "audio: One UI's audioserver registered at the second start"
+            fi
+        else
+            audio_restart_once
+            wait_found media.audio_policy "$AUDIO_WAIT" || failsafe "One UI's audioserver did not register (also after a second start)"
+            say "audio: One UI's audioserver registered at the second start"
+        fi
+    fi
 fi
 # The camera HALs first (0.4.38): the guest's Samsung Camera drove them for the
 # whole session and the camera worker set their fold posture; One UI's camera
@@ -1510,6 +1592,9 @@ if [ -n "$GUEST_DEV" ]; then
 fi
 [ $g = 0 ] || failsafe "$g guest processes still running"
 for name in vold SurfaceFlinger media.audio_policy media.audio_flinger installd; do
+    if [ "$AUDIO_LATE" = 1 ]; then
+        case "$name" in media.audio_policy|media.audio_flinger) continue ;; esac
+    fi
     wait_found "$name" 5 || failsafe "$name is not registered"
 done
 for svc in vold keystore2 servicemanager hwservicemanager logd lmkd installd; do
@@ -1550,6 +1635,7 @@ if [ -f "$S/perfsdk_stopped" ]; then
     say "Samsung perfsdkserver restarted for One UI return"
 fi
 setprop ctl.restart netd
+drop_stale_zygote_sockets
 n=0
 while [ $n -lt 20 ] && [ "$(getprop init.svc.zygote)" != running ]; do sleep 0.5; n=$((n + 1)); done
 [ "$(getprop init.svc.zygote)" = running ] || setprop ctl.start zygote
@@ -1582,6 +1668,13 @@ while [ $t -lt 60 ]; do
 done
 [ -n "$ss" ] || failsafe "One UI's system_server did not start in 60 s (zygote: $(getprop init.svc.zygote))"
 say "One UI's system_server $ss"
+if [ "$AUDIO_LATE" = 1 ]; then
+    # On non-Samsung hosts the audioserver can wait for "activity"; check both
+    # audio services after system_server gives it the framework service it needs.
+    wait_found media.audio_flinger "$AUDIO_WAIT" || failsafe "One UI's AudioFlinger did not register after system_server started"
+    wait_found media.audio_policy "$AUDIO_WAIT" || failsafe "One UI's audioserver did not register after system_server started"
+    say "audio: AudioFlinger and the policy service registered after system_server started"
+fi
 t=0; up=0
 while :; do
     sleep 2; t=$((t + 2))
