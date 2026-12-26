@@ -495,6 +495,20 @@ in_init_ns() {
     else nsenter -t 1 -m -- "$@"; fi
 }
 zs_bound() { awk -v m="$1" '$5 == m { f = 1 } END { exit !f }' /proc/1/mountinfo 2>/dev/null; }
+# On XOS 16, the guest zygote can leave stale socket_device-labelled socket
+# nodes behind after its bind mount is removed. Init may be denied unlinking
+# them, so remove only unbound zygote sockets before One UI starts its zygote.
+drop_stale_zygote_sockets() {
+    for zsock in /dev/socket/zygote /dev/socket/usap_pool_primary /dev/socket/zygote_secondary /dev/socket/usap_pool_secondary; do
+        [ -e "$zsock" ] || continue
+        zs_bound "$zsock" && continue
+        if ls -dZ "$zsock" 2>/dev/null | grep -q ':socket_device:'; then
+            in_init_ns rm -f "$zsock" 2>/dev/null || rm -f "$zsock" 2>/dev/null
+            if [ -e "$zsock" ]; then echo "Could not remove the guest's stale $zsock (label socket_device)"
+            else echo "Removed the guest's stale $zsock (label socket_device; One UI's init may not unlink it)"; fi
+        fi
+    done
+}
 zs_left=""
 for f in /dev/socket/zygote /dev/socket/usap_pool_primary; do
     n=0
@@ -505,6 +519,7 @@ for f in /dev/socket/zygote /dev/socket/usap_pool_primary; do
     if zs_bound "$f"; then zs_left="$zs_left $f"
     elif [ $n -gt 0 ]; then echo "Took the guest zygote's bind off $f"; fi
 done
+drop_stale_zygote_sockets
 if [ -n "$zs_left" ]; then
     echo "!!! still bound:$zs_left (One UI's zygote could not make its sockets); rebooting"
     ONEOS_RETURN_MODE=reboot
@@ -1620,6 +1635,7 @@ if [ -f "$S/perfsdk_stopped" ]; then
     say "Samsung perfsdkserver restarted for One UI return"
 fi
 setprop ctl.restart netd
+drop_stale_zygote_sockets
 n=0
 while [ $n -lt 20 ] && [ "$(getprop init.svc.zygote)" != running ]; do sleep 0.5; n=$((n + 1)); done
 [ "$(getprop init.svc.zygote)" = running ] || setprop ctl.start zygote
