@@ -68,8 +68,9 @@ object BringApps {
         PACKAGE.matches(pkg) && (system || launchable) && pkg !in NEVER
 
     // Keep the allowed app directories in sync with bring_system_path in oneos_root.sh.
+    // tr_product: Transsion's own product partition (Infinix/Tecno/itel, XOS), mounted at /tr_product like /product.
     private val systemApk = Regex(
-        "^/(?:data/app|(?:system(?:/system_ext|/product|/vendor|/odm)?|system_ext|product|vendor|odm)/(?:app|priv-app))/[A-Za-z0-9._~+=/-]+\\.apk$"
+        "^/(?:data/app|(?:system(?:/system_ext|/product|/vendor|/odm)?|system_ext|product|vendor|odm|tr_product)/(?:app|priv-app))/[A-Za-z0-9._~+=/-]+\\.apk$"
     )
 
     fun portableSystemApk(path: String): Boolean =

@@ -32,6 +32,12 @@ class BringAppsTest {
         assertFalse(BringApps.portableSystemApk("/product/overlay/Overlay.apk"))
         assertFalse(BringApps.portableSystemApk("/apex/com.android.wifi/app/App.apk"))
         assertFalse(BringApps.portableSystemApk("/system/app/../framework/framework-res.apk"))
+        // Transsion's product partition (the Infinix GT 30 Pro, XOS): its app folders only.
+        assertTrue(BringApps.portableSystemApk("/tr_product/app/AIoTIrRemote/AIoTIrRemote.apk"))
+        assertTrue(BringApps.portableSystemApk("/tr_product/priv-app/Example/Example.apk"))
+        assertFalse(BringApps.portableSystemApk("/tr_product/overlay/Overlay.apk"))
+        assertFalse(BringApps.portableSystemApk("/tr_product/app/../etc/Example.apk"))
+        assertFalse(BringApps.portableSystemApk("/tr_preload/app/Example/Example.apk"))
         assertTrue(BringApps.Filter.SYSTEM.matches(true, "Messaging", "org.example.app", " MES "))
         assertTrue(BringApps.Filter.ALL.matches(true, "Messaging", "org.example.app", "EXAMPLE"))
         assertFalse(BringApps.Filter.USER.matches(true, "Messaging", "org.example.app", ""))
