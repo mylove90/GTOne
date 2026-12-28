@@ -3006,7 +3006,8 @@ bring_system_path() {
     _app_path=$1
     case "$_app_path" in /system/system_ext/*|/system/product/*|/system/vendor/*|/system/odm/*) _app_path=${_app_path#/system} ;; esac
     case "$_app_path" in
-        /system/*|/system_ext/*|/product/*|/vendor/*|/odm/*) _app_path=${_app_path#/*/} ;;
+        # /tr_product: Transsion's product partition (XOS), apps in app/ and priv-app/ like the others.
+        /system/*|/system_ext/*|/product/*|/vendor/*|/odm/*|/tr_product/*) _app_path=${_app_path#/*/} ;;
         *) return 1 ;;
     esac
     case "$_app_path" in app/*.apk|priv-app/*.apk) return 0 ;; esac

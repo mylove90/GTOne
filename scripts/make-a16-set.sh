@@ -15,9 +15,9 @@
 #        telephony-common_patched.jar: a16_connectivity_compat.py, then guest_signal_gate.py
 #        framework_patched.jar: a16_connectivity_compat.py
 #      A patcher that fails stops the script (nothing forced); one with nothing to do says so.
-#   4. framework_patched_oneui8.jar / framework_patched_oneui85.jar: a16_camera.py on the new framework_patched.jar
-#      with the image's own camera interface classes (One UI 8's and One UI 8.5's camera codes); the camera Proxy class
-#      moved to the roomiest dex when its own is at the method id limit (scripts/a16-dex-move.py).
+#   4. framework_patched_oneui8.jar / framework_patched_oneui85.jar / framework_patched_xos16.jar: a16_camera.py on
+#      the new framework_patched.jar with the image's own camera interface classes and each host's transaction table;
+#      the camera Proxy class moved to the roomiest dex when its own is at the method id limit (scripts/a16-dex-move.py).
 #   5. The image's own Android 17 modules One UI 8 cannot lend (PackageSets.A16_EXTRA_PAYLOADS), and nfcservices,
 #      npumanager, telephonycore, webapp when the image's SystemServiceRegistry / TelephonyFrameworkInitializer call
 #      their initializers (x9u_in_1105_a16 r2/r3: the zygote died on each missing one). A payload the set already
@@ -28,7 +28,8 @@
 #      and the new hash lines.
 # Then the OneOS helper calls of every jar are checked (check-oneos-refs.py) and each file's sha256 and size listed.
 #
-# Usage: A16_NOTE="<guards.txt comment>" scripts/make-a16-set.sh <source set dir> <image: raw ext4, .img.gz, or a folder/ of pulled files> <out dir>
+# Usage: A16_NOTE="<guards.txt comment>" [A16_XOS_CAMERA=1] scripts/make-a16-set.sh <source set dir> <image: raw ext4, .img.gz, or a folder/ of pulled files> <out dir>
+# Set A16_XOS_CAMERA=1 to additionally build framework_patched_xos16.jar for the Infinix GT 30 Pro.
 # A16_WORK: where the image is unpacked (default $TMPDIR or /tmp; ~7 GB for a .gz). The source must be a plain set (no
 # a16 patches yet); to change an a16 set afterwards, run scripts/patch-built-jar.sh on its jar as before.
 set -e
@@ -154,7 +155,13 @@ if [ "$(mids "$PROXY_DEX")" -gt 65500 ]; then
     echo "framework: $PROXY_DEX has $(mids "$PROXY_DEX") method ids; the camera Proxy goes to $ROOMY.dex ($(mids "$ROOMY.dex")) after a16_camera.py"
 fi
 export A16_MOVE
-for host in oneui8 oneui85; do
+CAMERA_HOSTS="oneui8 oneui85"
+case "${A16_XOS_CAMERA:-0}" in
+    0) ;;
+    1) CAMERA_HOSTS="$CAMERA_HOSTS xos16" ;;
+    *) echo "A16_XOS_CAMERA must be 0 or 1" >&2; exit 2 ;;
+esac
+for host in $CAMERA_HOSTS; do
     echo "== framework_patched_$host.jar: a16_camera.py ($host's camera codes) on the new framework_patched.jar"
     # shellcheck disable=SC2086
     A16_CHAIN="$CAMERA_CHAIN" ONEOS_CAMERA_ORIG_DECODED="$WORK/fw_img" ONEOS_A16_CAMERA_HOST=$host \
@@ -271,6 +278,9 @@ fi
 
 # guards.txt.
 NEW_GUARDS="services_patched.jar framework_patched.jar telephony-common_patched.jar framework_patched_oneui8.jar framework_patched_oneui85.jar"
+if [ "${A16_XOS_CAMERA:-0}" = 1 ]; then
+    NEW_GUARDS="$NEW_GUARDS framework_patched_xos16.jar"
+fi
 {
     awk -v drop=" $NEW_GUARDS framework_patched_oneui95.jar libcamera_client_patched_oneui95.so " \
         '/^#/ || NF < 2 || index(drop, " " $2 " ") == 0' "$SRC/guards.txt"

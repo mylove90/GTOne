@@ -267,10 +267,14 @@ object BringAppsJob : BackgroundJob<BringAppsJob.State>(State(), "oneos-bring-ap
         onApps: (String?) -> Unit, onDetail: (String) -> Unit,
     ) {
         val key = stageKey(marker) ?: return
-        val image = marker?.imageId ?: return
+        val m = marker ?: return
+        val image = m.imageId
+        // The phone's own XOS hardware apps (IR remote, FM radio, flex button) go into
+        // every guest system of this profile, even with no tick from the owner.
+        val preinstalled = preinstalledProfileApps(app, m.profileId)
         runCatching {
-            // Nothing ticked and nothing ever brought into this stage: root is not asked at all.
-            if (ticksOf(app, image).none { installed(app, it) } && broughtIn(app, key).isEmpty()) return
+            // Nothing ticked, nothing profile-preinstalled and nothing ever brought into this stage: root is not asked at all.
+            if (ticksOf(app, image).none { installed(app, it) } && broughtIn(app, key).isEmpty() && preinstalled.isEmpty()) return
             var said = false
             val until = SystemClock.elapsedRealtime() + WAIT_MS
             while (!claim(Phase.COLLECTING)) {
@@ -292,7 +296,8 @@ object BringAppsJob : BackgroundJob<BringAppsJob.State>(State(), "oneos-bring-ap
                 val have = ticks.filter { installed(app, it) }.toSet()
                 if (have != ticks) saveTicks(app, image, have)
                 // Not the ticked apps the system has already: those keep their tick for Bring now, which asks.
-                chosen = BringApps.atBoot(have, copies, known)
+                // The profile's own system APKs are always brought (APKs only, no host data).
+                chosen = (BringApps.atBoot(have, copies, known) + (preinstalled - known).toList().sorted()).distinct().sorted()
                 if (cancelled()) return
                 // Not copied now: waiting in the stage for the system to install, or installed there before.
                 val rest = BringApps.bootCount(copies, chosen)
@@ -527,6 +532,26 @@ object BringAppsJob : BackgroundJob<BringAppsJob.State>(State(), "oneos-bring-ap
         state.candidates?.firstOrNull { it.pkg == pkg }?.label
             ?: runCatching { app.packageManager.let { pm -> pm.getApplicationInfo(pkg, 0).loadLabel(pm).toString() } }.getOrNull()?.ifBlank { null }
             ?: pkg
+
+    /**
+     * The host's own system packages named in [BringApps.preinstalledSystemApkPaths]
+     * for [profileId]. Resolved from the host's package manager (no root), by
+     * source APK path; only portable system apps with an ordinary app uid can be
+     * copied by root's `bring-collect` and installed in a guest.
+     */
+    private fun preinstalledProfileApps(app: Context, profileId: String): Set<String> {
+        if (BringApps.preinstalledSystemApkPaths(profileId).isEmpty()) return emptySet()
+        return runCatching {
+            val systemFlags = ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+            val installed = app.packageManager.getInstalledApplications(0)
+            val byPkg = installed.associateBy { it.packageName }
+            val sources = byPkg.mapValues { it.value.sourceDir.orEmpty() }
+            BringApps.preinstalledSystemPackages(profileId, sources).filter { pkg ->
+                val ai = byPkg[pkg] ?: return@filter false
+                (ai.flags and systemFlags) != 0 && ai.uid >= android.os.Process.FIRST_APPLICATION_UID
+            }.toSet()
+        }.getOrDefault(emptySet())
+    }
 
     private fun candidates(app: Context): List<Candidate> {
         val pm = app.packageManager

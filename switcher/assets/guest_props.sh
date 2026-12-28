@@ -36,6 +36,22 @@ MARK="$STAGE/persist_session.active"
 BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 mark_field() { sed -n "s/^$1=//p" "$MARK" 2>/dev/null | head -n 1; }
+# Sensor position in Samsung's mm format: bottom offset, x offset, area width,
+# area height, diameter, ... . Samsung exposes it in sysfs; XOS (Infinix GT 30 Pro,
+# X6873) exports the Goodix optical centre in physical panel pixels instead
+# (vendor.tran.fp.center.{X,Y}.offset on a 1224x2720 panel at 439.93 dpi, 13.5 mm
+# sensor). Synthesize the same line so the guest's glyph geometry below works on
+# both without Samsung-only assumptions. Gated on the Transsion props.
+oneos_fp_position() {
+    _fp=$(head -n 1 /sys/class/fingerprint/fingerprint/position 2>/dev/null)
+    [ -n "$_fp" ] && { printf '%s\n' "$_fp"; return 0; }
+    _x=$(getprop vendor.tran.fp.center.X.offset 2>/dev/null)
+    _y=$(getprop vendor.tran.fp.center.Y.offset 2>/dev/null)
+    case "$_x:$_y" in ''|*[!0-9]*:*|*:*[!0-9]*) return 1 ;; esac
+    awk -v x="$_x" -v y="$_y" -v w=1224 -v h=2720 -v dpi=439.93 'BEGIN {
+        ppm = dpi / 25.4; d = 13.5
+        printf "%.2f,%.2f,%.2f,%.2f,%.2f,0", (h - y) / ppm - d / 2, (x - w / 2) / ppm, d, d, d }'
+}
 # The persist snapshot is only ever used when this stage's own session took it:
 # persist_session.active (format 2, written by snapshot-persist) holds its
 # sha256 and the sha256 of the app's stage marker .oneos_stage ("none" without
@@ -1325,7 +1341,8 @@ add)
     # flag's only other reader, FodFingerprintServiceStubImpl.fodCallBack, then
     # leaves "show touches" alone during a sensor touch.
     if [ -e "$ROOTFS/system/system_ext/framework/miui-services.jar" ] || [ -e "$ROOTFS/system_ext/framework/miui-services.jar" ]; then
-        FOD_MM=$(awk -F, 'NR == 1 { printf "%.2f", $1 + $4 / 2 }' /sys/class/fingerprint/fingerprint/position 2>/dev/null)
+        FOD_POS=$(oneos_fp_position)
+        FOD_MM=$(printf '%s\n' "$FOD_POS" | awk -F, 'NR == 1 { printf "%.2f", $1 + $4 / 2 }')
         FOD_PX=$(awk -v mm="${FOD_MM:-0}" '
             match($0, /resolution=[0-9]+x[0-9]+/) {
                 split(substr($0, RSTART + 11, RLENGTH - 11), a, "x")
@@ -1922,14 +1939,25 @@ ro.miui.backdrop_sampling_enabled=true"
         FF=/system/etc/floating_feature.xml
         fpf=$(sed -n 's/.*<SEC_FLOATING_FEATURE_BIOAUTH_CONFIG_FINGERPRINT_FEATURES>\([^<]*\)<.*/\1/p' "$FF" 2>/dev/null | head -n 1)
         case "$fpf" in *ultrasonic*) fpt=ultrasonic ;; *optical*) fpt=optical ;; *) fpt="" ;; esac
-        UPOS=$(head -n 1 /sys/class/fingerprint/fingerprint/position 2>/dev/null)
+        UPOS=$(oneos_fp_position)
         ULINE=$(grep 'type INTERNAL' "$STAGE/display_host.txt" 2>/dev/null | grep 'FLAG_ALLOWED_TO_BE_DEFAULT_DISPLAY' | head -n 1)
-        UDPI=$(printf '%s\n' "$ULINE" | sed -n 's/.*density [0-9]*, \([0-9.]*\) x [0-9.]* dpi.*/\1/p')
-        # OPPO's SystemUI places the icon in the pixels of the resolution the panel runs at, the sysfs position is in
-        # the physical panel's: scaled by the two widths (0.5.22, S24 Ultra: a 1440 px panel at 1080, the icon a
-        # quarter too high, "in heaven"; the A36 runs at its physical 1080). The size, 196 px at 1080, the same way.
-        UMODE=$(printf '%s\n' "$ULINE" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) x [0-9][0-9]*, modeId.*/\1/p')
-        UPHYS=$(printf '%s\n' "$ULINE" | sed -n 's/.*physicalDisplayWidth=\([0-9]*\).*/\1/p')
+        # XOS has no Samsung floating_feature.xml or display_host.txt: its optical
+        # sensor is named by ro.tr_fingerprint.optical.feature.support, on a
+        # 1224x2720 panel at 439.93 dpi (the same geometry as OneOSUdfps).
+        if [ -n "$UPOS" ] && [ -z "$ULINE" ] &&
+           [ "$(getprop vendor.tran.fp.center.X.offset 2>/dev/null)" != "" ]; then
+            fpt=optical; UDPI="439.93"; UMODE=1224; UPHYS=1224
+        fi
+        # XOS has no display_host.txt: keep the panel geometry set above instead
+        # of emptying UDPI/UMODE/UPHYS with parses of an empty line.
+        if [ -n "$ULINE" ]; then
+            UDPI=$(printf '%s\n' "$ULINE" | sed -n 's/.*density [0-9]*, \([0-9.]*\) x [0-9.]* dpi.*/\1/p')
+            # OPPO's SystemUI places the icon in the pixels of the resolution the panel runs at, the sysfs position is in
+            # the physical panel's: scaled by the two widths (0.5.22, S24 Ultra: a 1440 px panel at 1080, the icon a
+            # quarter too high, "in heaven"; the A36 runs at its physical 1080). The size, 196 px at 1080, the same way.
+            UMODE=$(printf '%s\n' "$ULINE" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) x [0-9][0-9]*, modeId.*/\1/p')
+            UPHYS=$(printf '%s\n' "$ULINE" | sed -n 's/.*physicalDisplayWidth=\([0-9]*\).*/\1/p')
+        fi
         # 0.5.32: the panel's own density (its widest mode's dpi in One UI's SurfaceFlinger), as the HyperOS glyph
         # and OneOSUdfps take it: the display line's dpi is the running mode's, and on a QHD panel at FHD+ (S25+:
         # 386 for 515) the icon sat a quarter too low after the scaling below.
@@ -2003,7 +2031,7 @@ ro.miui.backdrop_sampling_enabled=true"
     # ONEOS_GUEST_FP_BRIGHT=0 leaves it.
     FB_F=$(sed -n 's/.*<SEC_FLOATING_FEATURE_BIOAUTH_CONFIG_FINGERPRINT_FEATURES>\([^<]*\)<.*/\1/p' /system/etc/floating_feature.xml 2>/dev/null | head -n 1)
     drop_new persist.oneos.fp_bright
-    if [ "${ONEOS_GUEST_FP_BRIGHT:-1}" = 1 ] && [ -n "$(head -n 1 /sys/class/fingerprint/fingerprint/position 2>/dev/null)" ] &&
+    if [ "${ONEOS_GUEST_FP_BRIGHT:-1}" = 1 ] && [ -n "$(oneos_fp_position)" ] &&
        case "$FB_F" in *ultrasonic*|*side*) false ;; *) true ;; esac &&
        ! grep -q '<SEC_FLOATING_FEATURE_LCD_CONFIG_LOCAL_HBM>1</SEC_FLOATING_FEATURE_LCD_CONFIG_LOCAL_HBM>' /system/etc/floating_feature.xml 2>/dev/null; then
         echo "persist.oneos.fp_bright=1" >> "$NEW"
@@ -2033,11 +2061,14 @@ ro.miui.backdrop_sampling_enabled=true"
     # OneOSUdfps reads it) at the panel's density; a 5 mm radius (his S25 Ultra ring, 98 px of 1440). Fractions,
     # so the ring lands on the sensor at any resolution the guest runs at. No in-display sensor: no ring.
     if grep -q '^ro\.infinity\.' "$ROOTFS/system/build.prop" 2>/dev/null; then
-        GPOS=$(head -n 1 /sys/class/fingerprint/fingerprint/position 2>/dev/null)
+        GPOS=$(oneos_fp_position)
         GLINE=$(grep 'type INTERNAL' "$STAGE/display_host.txt" 2>/dev/null | grep 'FLAG_ALLOWED_TO_BE_DEFAULT_DISPLAY' | head -n 1)
         GWH=$(printf '%s\n' "$GLINE" | sed -n 's/.*physicalDisplayWidth=\([0-9]*\) physicalDisplayHeight=\([0-9]*\).*/\1 \2/p')
         GDPI=$(awk 'match($0, /resolution=[0-9]+x[0-9]+/) { split(substr($0, RSTART + 11, RLENGTH - 11), a, "x"); if (a[1] + 0 <= w) next;
             w = a[1] + 0; if (match($0, /dpi=[0-9.]+/)) d = substr($0, RSTART + 4, RLENGTH - 4) + 0 } END { if (w && d >= 100) print d }' "$STAGE/display_modes_host.log" 2>/dev/null)
+        if [ -n "$GPOS" ] && [ -z "$GWH" ] && [ -n "$(getprop vendor.tran.fp.center.X.offset 2>/dev/null)" ]; then
+            GWH="1224 2720"; GDPI="439.93"
+        fi
         GFR=$(echo "$GPOS $GWH $GDPI" | awk '{ n = split($1, p, ","); w = $2; h = $3; dpi = $4;
             if (n < 6 || w < 100 || h < 100 || dpi < 100 || p[1] <= 0) exit; ppm = dpi / 25.4;
             x = w / 2 + p[2] * ppm; y = h - (p[1] + p[4] / 2) * ppm; r = 5 * ppm;

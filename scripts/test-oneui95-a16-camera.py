@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Tests for One UI 9.5 camera fixes on One UI 8.0 hosts (Galaxy S22):
+"""Tests for Android 17 camera fixes on Android 16 hosts:
 - VENDOR_LIB_INFO rewrite/filter in guest_prepare.sh (image_codec.samsung.v1 -> v2,
   missing ai_clear_zoom / super_night.mpi libs)
 - /data/sec/camera setup and symlink guards across guest_prepare.sh, guest_start.sh, oneos_switch.sh
-- GUARD_JARS and guards.txt verification for One UI 8.0/8.5 camera overlays
+- GUARD_JARS and guards.txt verification for One UI 8.0/8.5 and XOS 16 camera overlays
 - pixel_camera_native.py One UI 8.0 ABI patching (COMPAT_AS_INT, jump-table BTI-safe Bn ignore)
 - oneui8_patch_camera_client() fail-closed guards and shell syntax across modified scripts
 """
@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 GUEST_PREPARE = ROOT / 'switcher/assets/guest_prepare.sh'
@@ -25,6 +26,7 @@ PATCH_NATIVE_PY = ROOT / 'switcher/patches/pixel_camera_native.py'
 
 sys.path.insert(0, str(ROOT / 'switcher/patches'))
 import pixel_camera_native as pcn
+import a16_camera
 
 
 def extract_sh_func(source: str, name: str) -> str:
@@ -43,6 +45,35 @@ class CaptureResultExtrasAndCallbacks(unittest.TestCase):
     def test_a16_camera_wires_result_extras_patch(self):
         src = (ROOT / 'switcher/patches/a16_camera.py').read_text()
         self.assertIn('a16_camera_result_extras.py', src)
+
+    def test_a16_camera_selects_xos16_table_and_int_compatibility(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / 'patched'
+            orig = Path(d) / 'original'
+            for base in (root, orig):
+                for cls in a16_camera.CLASSES:
+                    p = base / 'smali' / cls
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text('.class public LTest;\n')
+            calls = []
+
+            def run(cmd, **kwargs):
+                calls.append((cmd, kwargs['env']))
+                return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+
+            with patch.dict(os.environ, {
+                'ONEOS_CAMERA_ORIG_DECODED': str(orig),
+                'ONEOS_A16_CAMERA_HOST': 'xos16',
+            }), patch.object(a16_camera.subprocess, 'run', side_effect=run):
+                a16_camera.main(str(root))
+
+            self.assertEqual(3, len(calls))
+            self.assertTrue(calls[0][0][-1].endswith('host_camera_xos16.txt'))
+            self.assertEqual('1', calls[0][1]['ONEOS_CAMERA_COMPAT_AS_INT'])
+            self.assertNotIn('ONEOS_CAMERA_COMPAT_FROM_JAR', calls[0][1])
+            xos = pcn.read_table(str(ROOT / 'switcher/patches/host_camera_xos16.txt'))
+            self.assertEqual(1, xos['android.hardware.ICameraService']['getNumberOfCameras'][0])
+            self.assertEqual(17, xos['android.hardware.ICameraService']['getSpecialTorchStatus'][0])
 
     def test_a16_camera_result_extras_patches_smali_and_is_idempotent(self):
         smali = (

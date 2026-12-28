@@ -29,6 +29,8 @@ class BringAppsTest {
     fun systemSourcesAndSearchFilters() {
         assertTrue(BringApps.portableSystemApk("/system/priv-app/Messages/Messages.apk"))
         assertTrue(BringApps.portableSystemApk("/data/app/~~token==/org.example.app-token==/base.apk"))
+        assertTrue(BringApps.portableSystemApk("/tr_product/app/AIoTIrRemote/AIoTIrRemote.apk"))
+        assertTrue(BringApps.portableSystemApk("/tr_product/app/TranssionFlexButton/TranssionFlexButton.apk"))
         assertFalse(BringApps.portableSystemApk("/product/overlay/Overlay.apk"))
         assertFalse(BringApps.portableSystemApk("/apex/com.android.wifi/app/App.apk"))
         assertFalse(BringApps.portableSystemApk("/system/app/../framework/framework-res.apk"))
@@ -36,6 +38,35 @@ class BringAppsTest {
         assertTrue(BringApps.Filter.ALL.matches(true, "Messaging", "org.example.app", "EXAMPLE"))
         assertFalse(BringApps.Filter.USER.matches(true, "Messaging", "org.example.app", ""))
         assertFalse(BringApps.Filter.SYSTEM.matches(false, "Messaging", "org.example.app", ""))
+    }
+
+    @Test
+    fun gt30ProPreinstallsItsNativeIrRemoteAndFmAppsForEveryGuestSystem() {
+        val irPath = "/tr_product/app/AIoTIrRemote/AIoTIrRemote.apk"
+        val fmPath = "/system_ext/app/TranssionFMRadio/TranssionFMRadio.apk"
+        val fmFunPath = "/system_ext/app/FM_FunBase/FM_FunBase.apk"
+        val flexPath = "/tr_product/app/TranssionFlexButton/TranssionFlexButton.apk"
+        val expected = setOf(irPath, fmPath, fmFunPath, flexPath)
+        assertEquals(expected, BringApps.preinstalledSystemApkPaths(Profiles.ID_GT30PRO))
+        val irPkg = "com.transsion.irremote"
+        val fmPkg = "com.transsion.fmradio"
+        val fmFunPkg = "com.transsion.fmfun"
+        val flexPkg = "com.transsion.flexbutton"
+        assertEquals(
+            setOf(irPkg, fmPkg, fmFunPkg, flexPkg),
+            BringApps.preinstalledSystemPackages(
+                Profiles.ID_GT30PRO,
+                mapOf(
+                    irPkg to irPath,
+                    fmPkg to fmPath,
+                    fmFunPkg to fmFunPath,
+                    flexPkg to flexPath,
+                    "com.other.app" to "/system/app/Other.apk",
+                ),
+            ),
+        )
+        assertTrue(BringApps.preinstalledSystemPackages("other-profile", mapOf("com.other.app" to "/system/app/Other.apk")).isEmpty())
+        assertTrue(BringApps.preinstalledSystemPackages("other-profile", mapOf(irPkg to irPath)).isEmpty())
     }
 
     @Test

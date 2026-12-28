@@ -1,20 +1,16 @@
-"""One UI 9.5's framework.jar against a One UI 8 cameraserver (framework_patched_oneui8.jar, 0.5.39).
+"""Android 17's framework.jar against Android 16 host cameraservers.
 
-Run by scripts/patch-built-jar.sh on the oneui95-a16 set's framework_patched.jar (every other patch of
-that set kept): the camera interface classes are first put back as the image
-has them (from ONEOS_CAMERA_ORIG_DECODED, the image's framework.jar decoded by apktool; the set's copies
-carry One UI 9.0's numbering), then pixel_camera_abi.py renumbers them to switcher/patches/
-host_camera_oneui8.txt with ONEOS_CAMERA_COMPAT_AS_INT=1, and a16_camera_batch_off.py keeps stream
-configuration on the calls One UI 8 has.
+Run by scripts/patch-built-jar.sh on an A16 set's framework_patched.jar (every other patch of
+that set kept): the camera interface classes are first put back as the image has them (from
+ONEOS_CAMERA_ORIG_DECODED, the image's framework.jar decoded by apktool), then pixel_camera_abi.py
+renumbers them to the selected host transaction table. a16_camera_batch_off.py keeps stream
+configuration on calls supported by the host.
 
-ONEOS_A16_CAMERA_HOST=oneui85 (framework_patched_oneui85.jar, 0.5.45): a One UI 8.5 cameraserver instead
-(switcher/patches/host_camera_oneui85.txt, read on the S23 FE): One UI 8's numbering but One UI 9.0's
-CameraCompatibilityInfo parcelable, so the parcelable is written as it is (no ONEOS_CAMERA_COMPAT_AS_INT;
-ONEOS_CAMERA_COMPAT_FROM_JAR: the set's jar already writes it without the sixth field, as for One UI 9.0). The One UI 8 jar on such a phone sent an int there and
-cameraserver answered every getCameraCharacteristics with a NullPointerException (S23 FE 8a093c12, A35
-5434447d: no camera; Samsung's video call engine com.sec.sve restarted about 2,000 times a session).
+ONEOS_A16_CAMERA_HOST=oneui8 (default): One UI 8's transaction table and int rotation override.
+ONEOS_A16_CAMERA_HOST=oneui85: One UI 8.5's table and CameraCompatibilityInfo parcelable.
+ONEOS_A16_CAMERA_HOST=xos16: Infinix XOS 16's transaction table and int rotation override.
 
-Usage: [ONEOS_A16_CAMERA_HOST=oneui85] ONEOS_CAMERA_ORIG_DECODED=<dir> a16_camera.py <decoded jar dir>
+Usage: [ONEOS_A16_CAMERA_HOST=oneui8|oneui85|xos16] ONEOS_CAMERA_ORIG_DECODED=<dir> a16_camera.py <decoded jar dir>
 """
 import os
 import shutil
@@ -49,12 +45,12 @@ def main(root):
         shutil.copyfile(os.path.join(orig, o, cls), os.path.join(root, d, cls))
         dirs.add(d)
     host = os.environ.get("ONEOS_A16_CAMERA_HOST", "oneui8")
-    if host not in ("oneui8", "oneui85"):
-        sys.exit(f"a16_camera: ONEOS_A16_CAMERA_HOST={host} (oneui8 or oneui85)")
+    if host not in ("oneui8", "oneui85", "xos16"):
+        sys.exit(f"a16_camera: ONEOS_A16_CAMERA_HOST={host} (oneui8, oneui85, or xos16)")
     env = dict(os.environ)
     env.pop("ONEOS_CAMERA_KEEP_COMPAT", None)
     env.pop("ONEOS_CAMERA_COMPAT_AS_INT", None)
-    if host == "oneui8":
+    if host in ("oneui8", "xos16"):
         env["ONEOS_CAMERA_COMPAT_AS_INT"] = "1"
     else:
         env["ONEOS_CAMERA_COMPAT_FROM_JAR"] = "1"
