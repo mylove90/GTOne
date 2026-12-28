@@ -76,6 +76,32 @@ object BringApps {
     fun portableSystemApk(path: String): Boolean =
         systemApk.matches(path) && path.split('/').drop(1).none { it.isEmpty() || it.startsWith('.') }
 
+    /**
+     * Host system APKs automatically brought into every guest system for a phone
+     * profile, without a tick and without the host's data: the phone's own
+     * hardware features a GSI cannot have. The Infinix GT 30 Pro (X6873) ships
+     * its IR blaster, FM radio and flexible button in XOS apps; any ROM booted
+     * through OneOS gets those APKs installed as ordinary user apps. Gated on
+     * the profile id so no other phone's APKs are ever copied.
+     * Keep the directories in sync with bring_system_path in oneos_root.sh.
+     */
+    fun preinstalledSystemApkPaths(profileId: String): Set<String> = when (profileId) {
+        Profiles.ID_GT30PRO -> setOf(
+            "/tr_product/app/AIoTIrRemote/AIoTIrRemote.apk",
+            "/system_ext/app/TranssionFMRadio/TranssionFMRadio.apk",
+            "/system_ext/app/FM_FunBase/FM_FunBase.apk",
+            "/tr_product/app/TranssionFlexButton/TranssionFlexButton.apk",
+        )
+        else -> emptySet()
+    }
+
+    /** The installed packages of [profileId] whose source APK is one of [preinstalledSystemApkPaths]. */
+    fun preinstalledSystemPackages(profileId: String, installed: Map<String, String>): Set<String> {
+        val paths = preinstalledSystemApkPaths(profileId)
+        if (paths.isEmpty()) return emptySet()
+        return installed.filterValues { it in paths }.keys.filter(PACKAGE::matches).toSet()
+    }
+
     enum class Filter {
         USER, SYSTEM, ALL;
 

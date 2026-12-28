@@ -11,6 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 PATCHER = ROOT / "switcher/patches/guest_force_aidl_fingerprint.py"
 PREPARE = (ROOT / "switcher/assets/guest_prepare.sh").read_text()
+PROPS = (ROOT / "switcher/assets/guest_props.sh").read_text()
 REL = Path("smali/com/android/server/biometrics/sensors/fingerprint/FingerprintService.smali")
 
 
@@ -102,12 +103,13 @@ class GuestFingerprintTest(unittest.TestCase):
         self.assertIn('feature name="android.hardware.fingerprint"', PREPARE)
         self.assertIn('feature name="android.hardware.biometrics.face"', PREPARE)
 
-    def test_gt30pro_has_transsion_udfps_coordinate_fallback(self):
-        self.assertIn('[ "${ONEOS_PROFILE:-}" = gt30pro ]', PREPARE)
-        self.assertIn('/odm/etc/vconfig/tran_fp/tran_fp_project_info.json', PREPARE)
-        self.assertIn('"tran_fp_offset_x1"', PREPARE)
-        self.assertIn('"tran_fp_offset_y1"', PREPARE)
-        self.assertIn('ONEOS_GT30_UDFPS_RADIUS:-98', PREPARE)
+    def test_x6873_has_transsion_udfps_coordinate_fallback(self):
+        # XOS has no Samsung sysfs position node: guest_props.sh turns the Goodix
+        # optical centre (vendor.tran.fp.center.X/Y.offset) into the mm geometry.
+        self.assertIn("oneos_fp_position()", PROPS)
+        self.assertIn("vendor.tran.fp.center.X.offset", PROPS)
+        self.assertIn("vendor.tran.fp.center.Y.offset", PROPS)
+        self.assertIn("439.93", PROPS)
 
 
 if __name__ == "__main__":

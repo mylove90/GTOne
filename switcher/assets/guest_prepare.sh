@@ -93,6 +93,7 @@ for need in services_patched.jar $(awk '$2 == "oplus-services_patched.jar" || $2
                                         $2 == "libcamera_client_patched.so" || $2 == "libcameracompatbilityinfo_patched.so" ||
                                         $2 == "framework_patched_oneui95.jar" || $2 == "libcamera_client_patched_oneui95.so" ||
                                         $2 == "framework_patched_oneui8.jar" || $2 == "framework_patched_oneui85.jar" ||
+                                        $2 == "framework_patched_xos16.jar" ||
                                         $2 == "service-bluetooth_patched.jar" ||
                                         $2 == "libsurfaceflinger_patched.so" || $2 == "telephony-common_patched.jar" ||
                                         $2 == "vivo-services_patched.jar" || $2 == "vivo-telephony-common-platform-ex_patched.jar" ||
@@ -614,19 +615,20 @@ if [ "$(getprop ro.build.version.sdk)" = 36 ] &&
     A16_OUI=$(getprop ro.build.version.oneui); case "$A16_OUI" in ''|*[!0-9]*) A16_OUI=0 ;; esac
     A16_JAR=framework_patched_oneui8.jar; A16_NAME="One UI 8"
     [ "$A16_OUI" -ge 80500 ] && A16_JAR=framework_patched_oneui85.jar && A16_NAME="One UI 8.5"
-    # The Infinix GT 30 Pro (XOS 16): its cameraserver numbers ICameraService its own way (switcher/patches/host_camera_xos16.txt),
-    # not One UI 8's, so the One UI 8 jar's calls land on other methods and every camera app force closes. Off until a set
-    # carries this phone's camera codes; ONEOS_A16_CAMERA=1 turns it on anyway.
+    # The Infinix GT 30 Pro (XOS 16) requires its own transaction table; never bind either Samsung jar there.
     A16_CAM_DEFAULT=1
-    if [ "${ONEOS_PROFILE:-}" = gt30pro ]; then A16_CAM_DEFAULT=0; fi
+    if [ "${ONEOS_PROFILE:-}" = gt30pro ]; then
+        A16_JAR=framework_patched_xos16.jar; A16_NAME="XOS 16"; A16_CAM_DEFAULT=0
+        [ -f "$STAGE/$A16_JAR" ] && A16_CAM_DEFAULT=1
+    fi
     if [ -f "$STAGE/$A16_JAR" ] && [ "${ONEOS_A16_CAMERA:-$A16_CAM_DEFAULT}" = 1 ] &&
        awk -v j="$A16_JAR" '/^#/ { next } $2 == j { f = 1 } END { exit !f }' "$STAGE/guards.txt"; then
         A16_CAMERA=1
         CAM_FW=$A16_JAR
         : > "$STAGE/a16_camera_on"
-        echo "Experimental One UI 9.5 on One UI 8 (SDK 36, One UI $A16_OUI): camera on, $A16_NAME's camera codes ($A16_JAR)"
+        echo "Android 17 on Android 16 (SDK 36): camera on, $A16_NAME camera codes ($A16_JAR)"
     else
-        echo "Experimental One UI 9.5 on One UI 8 (SDK 36, One UI $A16_OUI): camera off (no $A16_JAR in this set)"
+        echo "Android 17 on Android 16 (SDK 36): camera off (no $A16_JAR in this set or disabled)"
     fi
 fi
 # Nothing OS 5 on One UI 8 (pull request #416 by ItsJustJoshDev, set nothing-a-a16, the Galaxy S22 series): the
@@ -7192,31 +7194,30 @@ if [ "${ONEOS_GUEST_BIOMETRICS:-1}" = 1 ] && grep -q '^# biometric-remove guard'
     UPPI=$(awk 'match($0, /resolution=[0-9]+x[0-9]+/) { split(substr($0, RSTART + 11, RLENGTH - 11), a, "x"); if (a[1] + 0 <= w) next;
             w = a[1] + 0; if (match($0, /dpi=[0-9.]+/)) d = substr($0, RSTART + 4, RLENGTH - 4) + 0 } END { if (w && d >= 100) print d }' "$STAGE/display_modes_host.log" 2>/dev/null)
     [ -n "$UPPI" ] && UDPI=$UPPI
+    # 0.5.80 (Infinix GT 30 Pro / XOS 16, X6873): Transsion has no Samsung
+    # /sys/class/fingerprint/fingerprint/position and no display_modes_host.log. Its
+    # Goodix GW9598 optical sensor centre is exported in two vendor props, in physical
+    # panel pixels (1224x2720 at 439.93 dpi), with local HBM (ro.tr_fingerprint.local.hbm.support=1).
+    # Synthesize Samsung's comma-separated mm line so OneOSUdfps and the guest's
+    # lock-screen overlays get the same x y radius without any Samsung-only assumptions.
+    # Gated on the Transsion offset props, so Samsung hosts are untouched.
+    UXO=''
+    if [ -z "$UPOS" ]; then
+        UXO=$(getprop vendor.tran.fp.center.X.offset 2>/dev/null)
+        UYO=$(getprop vendor.tran.fp.center.Y.offset 2>/dev/null)
+        case "$UXO:$UYO" in ''|*[!0-9]*:*|*:*[!0-9]*) UXO='' ;;
+            *)  UWH="1224 2720"; UDPI="439.93"
+                UPOS=$(awk -v x="$UXO" -v y="$UYO" -v w=1224 -v h=2720 -v dpi=439.93 'BEGIN {
+                    ppm = dpi / 25.4; d = 13.5
+                    printf "%.2f,%.2f,%.2f,%.2f,%.2f,0", (h - y) / ppm - d / 2, (x - w / 2) / ppm, d, d, d }')
+                echo "Guest biometrics: XOS sensor centre ($UXO,$UYO) from vendor.tran.fp.center.*.offset" ;;
+        esac
+    fi
     UGEO=''; [ -n "$UWH" ] && [ -n "$UDPI" ] && UGEO="$UWH $UDPI"
     # The guest's /data/system (BIO_DST is its users/0: one level up was users/, where OneOSUdfps never looked).
     UFILE=$STAGE/data/system/oneos_udfps
     rm -f "$UFILE" "$STAGE/data/system/users/oneos_udfps"
-    UXYR=''
-    # Infinix GT30 Pro (X6873): the ODM project config publishes the
-    # under-display optical sensor center directly. Its sysfs exposes no
-    # Samsung-compatible fingerprint/position node, so use the X6873
-    # config instead. ONEOS_GT30_UDFPS_RADIUS can be used to tune the
-    # guest's tap area; 98 px is 5 mm at this panel's 480 dpi.
-    if [ "${ONEOS_PROFILE:-}" = gt30pro ] &&
-       [ -f /odm/etc/vconfig/tran_fp/tran_fp_project_info.json ]; then
-        GTX=$(sed -n 's/.*"tran_fp_offset_x1"[[:space:]]*:[[:space:]]*"\([0-9]\+\)".*/\1/p' \
-            /odm/etc/vconfig/tran_fp/tran_fp_project_info.json 2>/dev/null | head -n 1)
-        GTY=$(sed -n 's/.*"tran_fp_offset_y1"[[:space:]]*:[[:space:]]*"\([0-9]\+\)".*/\1/p' \
-            /odm/etc/vconfig/tran_fp/tran_fp_project_info.json 2>/dev/null | head -n 1)
-        GTR=${ONEOS_GT30_UDFPS_RADIUS:-98}
-        if printf '%s %s %s' "$GTX" "$GTY" "$GTR" | grep -Eq '^[0-9]+ [0-9]+ [0-9]+$' &&
-           [ "$GTX" -gt 0 ] && [ "$GTY" -gt 0 ] && [ "$GTR" -gt 10 ] &&
-           [ "$GTX" -lt 10000 ] && [ "$GTY" -lt 10000 ] && [ "$GTR" -lt 1000 ]; then
-            UXYR="$GTX $GTY $GTR"
-            echo "Guest biometrics: GT30 Pro Transsion sensor center from tran_fp_project_info.json ($UXYR)"
-        fi
-    fi
-    if [ -z "$UXYR" ] && [ -n "$UPOS" ] && [ -n "$UGEO" ]; then
+    if [ -n "$UPOS" ] && [ -n "$UGEO" ]; then
         UXYR=$(echo "$UPOS $UGEO" | awk '{ n = split($1, p, ","); w = $2; h = $3; dpi = $4;
             if (n < 6 || w < 100 || h < 100 || dpi < 100) exit; ppm = dpi / 25.4;
             x = int(w / 2 + p[2] * ppm + 0.5); y = int(h - (p[1] + p[4] / 2) * ppm + 0.5); r = int(p[5] / 2 * ppm + 0.5);
@@ -7238,6 +7239,12 @@ if [ "${ONEOS_GUEST_BIOMETRICS:-1}" = 1 ] && grep -q '^# biometric-remove guard'
        [ -e /sys/class/lcd/panel/local_hbm ]; then
         : > "$LFILE" && chown 1000:1000 "$LFILE" && chmod 644 "$LFILE" && $BB chcon u:object_r:system_data_file:s0 "$LFILE" 2>/dev/null
         echo "Guest biometrics: optical sensor with local HBM: the spot and Samsung's touch request on each touch"
+    elif [ -n "$UXO" ] && [ "$(getprop ro.tr_fingerprint.local.hbm.support 2>/dev/null)" = 1 ] &&
+         [ "$(getprop ro.tr_fingerprint.optical.feature.support 2>/dev/null)" = 1 ]; then
+        # XOS optical sensor with local HBM (X6873): no Samsung floating_feature.xml
+        # or panel node; the guest's own optical lock screen keeps its brightness.
+        : > "$LFILE" && chown 1000:1000 "$LFILE" && chmod 644 "$LFILE" && $BB chcon u:object_r:system_data_file:s0 "$LFILE" 2>/dev/null
+        echo "Guest biometrics: XOS optical sensor with local HBM (ro.tr_fingerprint.local.hbm.support=1)"
     elif [ -f "$UFILE" ] && [ "${ONEOS_GUEST_FP_SEH_NOLHBM:-1}" = 1 ] &&
          { grep -q '<SEC_FLOATING_FEATURE_BIOAUTH_CONFIG_FINGERPRINT_FEATURES>[^<]*optical' "$FF" 2>/dev/null ||
            ! grep -q '<SEC_FLOATING_FEATURE_BIOAUTH_CONFIG_FINGERPRINT_FEATURES>[^<]*ultrasonic' "$FF" 2>/dev/null; }; then
@@ -11832,54 +11839,6 @@ pass == 2 {
         echo "!!! WARNING: guest linker config not made ($(head -c 300 "$STAGE/ld.config.guest.log" 2>/dev/null)); One UI's stays"
     fi
 fi
-# XOS 16 on the GT 30 Pro has no com_android_nfcservices namespace because its
-# own NFC module ships no native libraries. The guest's nfcservices APEX does
-# ship libnfc_nci_jni.so; without this guest-only namespace com.android.nfc
-# crash-loops with "library ... not found".
-if [ -f "$STAGE/nfcservices_payload.img" ] && [ -f "$GLD" ] &&
-   ! grep -q 'namespace\.com_android_nfcservices\.' "$STAGE/ld.config.guest.txt" 2>/dev/null; then
-    [ -f "$STAGE/ld.config.guest.txt" ] || cp "$GLD" "$STAGE/ld.config.guest.txt"
-    if $BB awk '
-function emit() {
-    print "namespace.default.link.com_android_nfcservices.shared_libs = libnfc_nci_jni.so"
-    print "namespace.com_android_nfcservices.isolated = true"
-    print "namespace.com_android_nfcservices.visible = true"
-    print "namespace.com_android_nfcservices.search.paths = /apex/com.android.nfcservices/${LIB}"
-    print "namespace.com_android_nfcservices.permitted.paths = /apex/com.android.nfcservices/${LIB}"
-    print "namespace.com_android_nfcservices.permitted.paths += /system/${LIB}"
-    print "namespace.com_android_nfcservices.permitted.paths += /system_ext/${LIB}"
-    print "namespace.com_android_nfcservices.links = default,com_android_art"
-    print "namespace.com_android_nfcservices.link.default.shared_libs = libbinder_ndk.so:libc.so:libdl.so:libm.so:liblog.so:libdl_android.so"
-    print "namespace.com_android_nfcservices.link.com_android_art.shared_libs = libnativehelper.so"
-}
-/^\[[^]]*\]$/ {
-    if (sec == "system" && !done) { emit(); done = 1 }
-    sec = substr($0, 2, length($0) - 2)
-    print; next
-}
-sec == "system" {
-    if (/^additional\.namespaces *=/ && $0 !~ /com_android_nfcservices/) { sub(/ *$/, ""); print $0 ",com_android_nfcservices"; next }
-    if (/^namespace\.default\.links *=/ && $0 !~ /com_android_nfcservices/) { sub(/ *$/, ""); print $0 ",com_android_nfcservices"; next }
-    if (/^namespace\.com_android_nfcservices\./) next
-    print; next
-}
-{ print }
-END { if (sec == "system" && !done) emit() }
-' "$STAGE/ld.config.guest.txt" > "$STAGE/ld.config.guest.nfc" &&
-        grep -q 'namespace.com_android_nfcservices.search.paths' "$STAGE/ld.config.guest.nfc" &&
-        mv -f "$STAGE/ld.config.guest.nfc" "$STAGE/ld.config.guest.txt" &&
-        chmod 644 "$STAGE/ld.config.guest.txt" &&
-        { $BB chcon "$(ls -Z "$GLD" | $BB awk '{print $1}')" "$STAGE/ld.config.guest.txt" 2>/dev/null || true; }; then
-        $BB umount -l "$GLD" 2>/dev/null || true
-        if $BB mount --bind "$STAGE/ld.config.guest.txt" "$GLD"; then
-            echo "Guest linker config: added com_android_nfcservices namespace (libnfc_nci_jni.so)"
-        else
-            echo "!!! WARNING: could not bind NFC-patched ld.config.guest.txt onto $GLD"
-        fi
-    else
-        echo "!!! WARNING: could not add com_android_nfcservices linker namespace; NFC stays off"
-    fi
-fi
 # When HIDL VaultKeeper (libvkmanager.so + vendor.samsung.hardware.security.vaultkeeper@2.0.so)
 # was supplied in /system/lib64, allow com_android_bt (isolated APEX linker namespace for
 # com.android.bluetooth) to resolve vaultkeeper@2.0.so and its HIDL deps from the default namespace.
@@ -11897,6 +11856,100 @@ if [ "$VK_HIDL_OV" = 1 ] && [ -f "$GLD" ]; then
             echo "Guest linker config: added HIDL VaultKeeper libs to com_android_bt namespace"
         else
             echo "!!! WARNING: could not bind VaultKeeper-patched ld.config.guest.txt onto $GLD"
+        fi
+    fi
+fi
+
+# 0.5.80 (Infinix GT 30 Pro / X6873): its XOS 16 /linkerconfig has no com_android_nfcservices
+# namespace and no apex.libraries.config.txt jni entry for libnfc_nci_jni.so. The guest's
+# com.android.nfcservices APEX payload (mounted above) does carry that library, so AOSP's
+# libnativeloader (FindApexNamespaceName / apex_jni_libraries) picks com_android_nfcservices
+# from apex.libraries.config.txt and dlopen loads libnfc_nci_jni.so from that namespace.
+# Without both, com.android.nfc dies in a loop with "library libnfc_nci_jni.so not found".
+# Gated on the guest actually mounting the NFC APEX: no effect on Samsung hosts.
+GALC="$ROOTFS/linkerconfig/apex.libraries.config.txt"
+if [ -f "$STAGE/payload_loops" ] && grep -q '^com\.android\.nfcservices ' "$STAGE/payload_loops"; then
+    if [ -f "$GLD" ] && [ ! -f "$STAGE/ld.config.guest.txt" ]; then
+        cp "$GLD" "$STAGE/ld.config.guest.txt"
+    fi
+    # Gate on the self-contained search paths, not just the links: an earlier
+    # live patch linked com_android_art / com_android_os_statsd but those
+    # namespaces do not export libnativehelper.so / libstatssocket.so here, so
+    # com.android.nfc kept restarting with one missing library after another.
+    if [ -f "$STAGE/ld.config.guest.txt" ] &&
+       ! grep -q '^namespace\.com_android_nfcservices\.search\.paths += /apex/com\.android\.os\.statsd/\${LIB}' "$STAGE/ld.config.guest.txt"; then
+        $BB umount -l "$GLD" 2>/dev/null || true
+        if $BB awk '
+# First pass: only link namespaces this linker config actually defines; a link
+# to an absent namespace makes bionic reject the whole /linkerconfig file.
+FNR == NR {
+    if (/^\[[^]]*\]$/) sec = substr($0, 2, length($0) - 2)
+    else if (sec == "system" && /^namespace\.[A-Za-z0-9_]+\./) {
+        ns = $0; sub(/^namespace\./, "", ns); sub(/\..*/, "", ns)
+        have_ns[ns] = 1
+    }
+    next
+}
+function emit() {
+    print "namespace.default.link.com_android_nfcservices.shared_libs = libnfc_nci_jni.so"
+    print "namespace.com_android_nfcservices.isolated = true"
+    print "namespace.com_android_nfcservices.visible = true"
+    print "namespace.com_android_nfcservices.search.paths = /apex/com.android.nfcservices/${LIB}"
+    print "namespace.com_android_nfcservices.search.paths += /apex/com.android.art/${LIB}"
+    print "namespace.com_android_nfcservices.search.paths += /apex/com.android.os.statsd/${LIB}"
+    print "namespace.com_android_nfcservices.search.paths += /system/${LIB}"
+    print "namespace.com_android_nfcservices.search.paths += /system_ext/${LIB}"
+    print "namespace.com_android_nfcservices.permitted.paths = /apex/com.android.nfcservices/${LIB}"
+    print "namespace.com_android_nfcservices.permitted.paths += /system/${LIB}"
+    print "namespace.com_android_nfcservices.permitted.paths += /system_ext/${LIB}"
+    links = "default"
+    if (have_ns["com_android_art"]) links = links ",com_android_art"
+    if (have_ns["com_android_os_statsd"]) links = links ",com_android_os_statsd"
+    print "namespace.com_android_nfcservices.links = " links
+    print "namespace.com_android_nfcservices.link.default.shared_libs = libbinder_ndk.so:libc.so:libdl.so:libm.so:liblog.so:libdl_android.so:libz.so"
+    if (have_ns["com_android_art"]) print "namespace.com_android_nfcservices.link.com_android_art.shared_libs = libnativehelper.so"
+    if (have_ns["com_android_os_statsd"]) print "namespace.com_android_nfcservices.link.com_android_os_statsd.shared_libs = libstatssocket.so"
+}
+/^\[[^]]*\]$/ {
+    if (sec == "system" && !done) { emit(); done = 1 }
+    sec = substr($0, 2, length($0) - 2)
+    print; next
+}
+sec == "system" {
+    if (/^additional\.namespaces *=/ && $0 !~ /com_android_nfcservices/) { sub(/ *$/, ""); print $0 ",com_android_nfcservices"; next }
+    if (/^namespace\.default\.links *=/ && $0 !~ /com_android_nfcservices/) { sub(/ *$/, ""); print $0 ",com_android_nfcservices"; next }
+    if (/^namespace\.default\.link\.com_android_nfcservices\.shared_libs *=/) next
+    if (/^namespace\.com_android_nfcservices\./) next
+    print; next
+}
+{ print }
+END { if (sec == "system" && !done) emit() }
+' "$STAGE/ld.config.guest.txt" "$STAGE/ld.config.guest.txt" > "$STAGE/ld.config.guest.txt.nfc" &&
+           grep -q '^namespace\.com_android_nfcservices\.search\.paths += /apex/com\.android\.os\.statsd/\${LIB}' "$STAGE/ld.config.guest.txt.nfc"; then
+            mv -f "$STAGE/ld.config.guest.txt.nfc" "$STAGE/ld.config.guest.txt" &&
+                chmod 644 "$STAGE/ld.config.guest.txt"
+            $BB chcon "$(ls -Z "$GLD" | $BB awk '{print $1}')" "$STAGE/ld.config.guest.txt" 2>/dev/null || true
+            $BB umount -l "$GLD" 2>/dev/null || true
+            if $BB mount --bind "$STAGE/ld.config.guest.txt" "$GLD"; then
+                echo "Guest linker config: added AOSP com_android_nfcservices namespace for the NFC APEX payload"
+            else
+                echo "!!! WARNING: could not bind NFC-patched ld.config.guest.txt onto $GLD; NFC will fail"
+            fi
+        else
+            rm -f "$STAGE/ld.config.guest.txt.nfc"
+            echo "!!! WARNING: could not add com_android_nfcservices linker namespace; NFC stays off"
+        fi
+    fi
+    if [ -f "$GALC" ] && ! grep -q '^jni com_android_nfcservices libnfc_nci_jni\.so' "$GALC"; then
+        cp "$GALC" "$STAGE/apex.libraries.config.txt.guest"
+        printf 'jni com_android_nfcservices libnfc_nci_jni.so\n' >> "$STAGE/apex.libraries.config.txt.guest"
+        chmod 644 "$STAGE/apex.libraries.config.txt.guest"
+        $BB chcon "$(ls -Z "$GALC" | $BB awk '{print $1}')" "$STAGE/apex.libraries.config.txt.guest" 2>/dev/null || true
+        $BB umount -l "$GALC" 2>/dev/null || true
+        if $BB mount --bind "$STAGE/apex.libraries.config.txt.guest" "$GALC"; then
+            echo "Guest apex.libraries.config.txt: registered jni com_android_nfcservices libnfc_nci_jni.so"
+        else
+            echo "!!! WARNING: could not bind NFC-patched apex.libraries.config.txt onto $GALC; NFC will fail"
         fi
     fi
 fi
