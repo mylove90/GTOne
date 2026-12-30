@@ -1,0 +1,415 @@
+name: Build XOS 16 camera jar + APK
+
+# One manual run does everything on GitHub's runner and bandwidth (nothing large downloads on your phone/PC):
+#   1. Downloads pixelos-a16's published framework_patched.jar (~45 MB) from fahadalijaved/OneOS-files.
+#   2. Streams ONLY the blocks of the PixelOS 17 image's system/framework/framework.jar (scripts/image-pull.py),
+#      never downloading/unpacking the 2.56 GB image or OxygenOS anywhere except transient runner stream blocks.
+#   3. Builds framework_patched_xos16.jar with the official scripts/make-a16-set.sh recipe (a16_camera.py, host xos16)
+#      via scripts/patch-built-jar.sh.
+#   4. Hosts the jar as a GitHub Release asset named by its SHA-256 on tag xos16-cam (NOT ci-latest, which is replaced).
+#   5. Pins that jar into pixelos-a16 ONLY (PackageSets.kt PIXELOS_A16, oneos_root.sh set_files pixelos-a16 line,
+#      pixelos-a16.guards.txt, pixelos-a16.sha256, sizes.txt, remote.txt). Never touches profiles, choices, gates
+#      or installd tables. Other sets (LINEAGE_A16, INFINITYX_A16, PIXELOS) are untouched.
+#   6. Runs PackageSets/Packages/StageAudit and core model unit tests, builds the OneOS + Probe APKs exactly like
+#      build.yml (default a17OnA16=true, packSets=false), commits the 6 packaging files to this branch, and updates
+#      ci-latest LAST so a failed jar/test step never replaces a working APK with a broken one.
+
+on:
+  workflow_dispatch:
+    inputs:
+      files_repo:
+        description: 'Public owner/repo to host the jar release asset. Empty = this repository (must be public so the phone can download without a token).'
+        type: string
+        default: ''
+      release_tag:
+        description: 'Release tag for the jar (lowercase [a-z0-9][a-z0-9.-], max 40 chars; do NOT use ci-latest)'
+        type: string
+        default: 'xos16-cam'
+      variant:
+        description: 'auto = release if the ANDROID_* signing secrets exist, else debug (same as Build OneOS)'
+        type: choice
+        options: [auto, debug, release]
+        default: auto
+      push_pins:
+        description: 'Commit and push the 6 updated packaging files back to this branch (keeps future Build OneOS runs pinned)'
+        type: boolean
+        default: true
+      publish_apk:
+        description: 'Replace the ci-latest pre-release with the newly built APKs once everything succeeds'
+        type: boolean
+        default: true
+
+# Same concurrency group name as build.yml so this workflow and a push-triggered Build OneOS run never race ci-latest.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: read
+
+env:
+  GH_PACKAGES_USER: ${{ github.actor }}
+  GH_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate release target and public access
+        id: rel
+        env:
+          INPUT_FILES_REPO: ${{ inputs.files_repo }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          FILES_REPO_TOKEN: ${{ secrets.FILES_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          REPO="${INPUT_FILES_REPO:-}"
+          REPO="${REPO// /}"
+          [ -n "$REPO" ] || REPO="$GITHUB_REPOSITORY"
+          TAG="$INPUT_RELEASE_TAG"
+          if ! printf '%s' "$REPO" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$'; then
+            echo "::error::files_repo '$REPO' is not a valid owner/repo"
+            exit 1
+          fi
+          if ! printf '%s' "$TAG" | grep -Eq '^[a-z0-9][a-z0-9.-]{0,39}$'; then
+            echo "::error::release_tag '$TAG' must match [a-z0-9][a-z0-9.-]{0,39} (max 40 chars)"
+            exit 1
+          fi
+          if [ "$TAG" = "ci-latest" ]; then
+            echo "::error::release_tag must not be ci-latest (Build OneOS deletes and recreates ci-latest on every build)"
+            exit 1
+          fi
+          CODE=$(curl -sL -o /dev/null -w '%{http_code}' "https://github.com/$REPO")
+          echo "Anonymous GET https://github.com/$REPO -> HTTP $CODE"
+          if [ "$CODE" != "200" ]; then
+            echo "::error::$REPO is not publicly reachable without login (HTTP $CODE). SetDownloader on the phone downloads release assets with no token, so the release repo must be public. Make $REPO public, or pass a public repo you own as files_repo."
+            exit 1
+          fi
+          CROSS=false
+          if [ "$REPO" != "$GITHUB_REPOSITORY" ]; then
+            CROSS=true
+            if [ -z "${FILES_REPO_TOKEN:-}" ]; then
+              echo "::error::files_repo ($REPO) differs from this repo ($GITHUB_REPOSITORY): GITHUB_TOKEN cannot create releases in another repo. Add a secret FILES_REPO_TOKEN (PAT with Contents: Read and write on $REPO), or leave files_repo empty."
+              exit 1
+            fi
+          fi
+          {
+            echo "repo=$REPO"
+            echo "tag=$TAG"
+            echo "cross=$CROSS"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Android SDK platform 37 and build-tools 36.0.0 (dexdump)
+        run: |
+          set -eu
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKM" ] || SDKM="$(command -v sdkmanager)"
+          yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          "$SDKM" --install "platforms;android-37" || echo "platform 37 not installed by name; AGP will fetch it"
+          yes | "$SDKM" --install "build-tools;36.0.0" >/dev/null || true
+          BT="$ANDROID_HOME/build-tools/36.0.0"
+          [ -x "$BT/dexdump" ] || { echo "dexdump missing at $BT/dexdump"; exit 1; }
+          {
+            echo "ANDROID_HOME=$ANDROID_HOME"
+            echo "BT=$BT"
+          } >> "$GITHUB_ENV"
+
+      - name: Install zip/unzip and make scripts executable
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zip unzip
+          chmod +x app-android/gradlew scripts/*.sh
+          python3 -m py_compile scripts/update-xos16-set.py
+
+      - name: Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Download apktool 3.0.3
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 2 -o "$RUNNER_TEMP/apktool.jar" \
+            https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar
+          VER=$(java -jar "$RUNNER_TEMP/apktool.jar" --version | tr -d '[:space:]')
+          [ "$VER" = "3.0.3" ] || { echo "apktool --version printed '$VER'"; exit 1; }
+          echo "APKTOOL=$RUNNER_TEMP/apktool.jar" >> "$GITHUB_ENV"
+
+      - name: Download pixelos-a16 base framework_patched.jar (hash-pinned)
+        run: |
+          set -euo pipefail
+          BASE_SHA=08939e10f9fcf4576d41f55209e60a2d478699763b6239164ceda3df8e0d1d58
+          LIST_SHA=$(awk '$2 == "framework_patched.jar" { print $1 }' app-android/packages/pixelos-a16.sha256)
+          [ "$LIST_SHA" = "$BASE_SHA" ] || { echo "::error::pixelos-a16.sha256 lists framework_patched.jar as $LIST_SHA, expected $BASE_SHA"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/base"
+          curl -fL --retry 3 --retry-delay 2 -o "$RUNNER_TEMP/base/framework_patched.jar" \
+            "https://github.com/fahadalijaved/OneOS-files/releases/download/sets-2/$BASE_SHA"
+          echo "$BASE_SHA  $RUNNER_TEMP/base/framework_patched.jar" | sha256sum -c -
+
+      - name: Pull system/framework/framework.jar from the PixelOS 17 image (streamed blocks only)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/imgpull"
+          IMG_URL="https://huggingface.co/datasets/fahadalijaved/OneOS-mirror/resolve/main/images/OneOS_PixelOS17_POCOF7.img.gz"
+          ok=0
+          for attempt in 1 2 3; do
+            if python3 scripts/image-pull.py "$IMG_URL" "$RUNNER_TEMP/imgpull" system/framework/framework.jar; then
+              ok=1
+              break
+            fi
+            echo "image-pull attempt $attempt failed; retrying in 10s (reusing .cache.img blocks)..."
+            sleep 10
+          done
+          [ "$ok" = 1 ] || { echo "::error::could not pull system/framework/framework.jar from the PixelOS 17 image"; exit 1; }
+          python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None and "classes.dex" in z.namelist()' \
+            "$RUNNER_TEMP/imgpull/framework.jar"
+          ls -lh "$RUNNER_TEMP/imgpull/framework.jar"
+
+      - name: Build framework_patched_xos16.jar
+        run: |
+          set -euo pipefail
+          bash scripts/build-xos16-camera-jar.sh \
+            "$RUNNER_TEMP/base/framework_patched.jar" \
+            "$RUNNER_TEMP/imgpull/framework.jar" \
+            "$RUNNER_TEMP/out/framework_patched_xos16.jar" \
+            "$GITHUB_WORKSPACE/dist/xos16-jar"
+          # shellcheck disable=SC1091
+          source dist/xos16-jar/build.env
+          {
+            echo "JAR_SHA256=$JAR_SHA256"
+            echo "JAR_BYTES=$JAR_BYTES"
+            echo "JAR_ASSET=$JAR_ASSET"
+          } >> "$GITHUB_ENV"
+
+      - name: Publish jar release asset and verify anonymous download URL
+        env:
+          GH_TOKEN: ${{ steps.rel.outputs.cross == 'true' && secrets.FILES_REPO_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          REPO="${{ steps.rel.outputs.repo }}"
+          TAG="${{ steps.rel.outputs.tag }}"
+          gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 || \
+            gh release create "$TAG" --repo "$REPO" --prerelease --target "$GITHUB_SHA" \
+              --title "XOS 16 camera jar ($TAG)" \
+              --notes "framework_patched_xos16.jar for pixelos-a16 (Infinix GT 30 Pro / XOS 16). Asset is named by SHA-256 and pinned in packages/remote.txt; phones download it by URL. Do not rename or delete the tag/asset."
+          gh release upload "$TAG" "$JAR_ASSET" --repo "$REPO" --clobber
+          URL="https://github.com/$REPO/releases/download/$TAG/$JAR_SHA256"
+          echo "Verifying phone download URL without a token: $URL"
+          curl -fsSL --retry 3 -r 0-1048575 -o "$RUNNER_TEMP/probe.bin" "$URL"
+          python3 - "$RUNNER_TEMP/probe.bin" <<'PY'
+          import sys
+          b = open(sys.argv[1], 'rb').read()
+          if b[:2] != b'PK':
+              raise SystemExit(f"anonymous download returned non-zip bytes ({b[:40]!r}); check that the release repo is public")
+          print(f"anonymous download OK ({len(b)} probe bytes, PK zip header)")
+          PY
+
+      - name: Pin framework_patched_xos16.jar into pixelos-a16 (packaging metadata only)
+        run: |
+          set -euo pipefail
+          python3 scripts/update-xos16-set.py "$JAR_SHA256" "$JAR_BYTES" "gh:${{ steps.rel.outputs.repo }}:${{ steps.rel.outputs.tag }}"
+
+      - name: Host updated guards.txt under its new SHA-256 and verify BOTH assets end-to-end
+        env:
+          GH_TOKEN: ${{ steps.rel.outputs.cross == 'true' && secrets.FILES_REPO_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          REPO="${{ steps.rel.outputs.repo }}"
+          TAG="${{ steps.rel.outputs.tag }}"
+          G_SHA=$(sha256sum app-android/packages/pixelos-a16.guards.txt | cut -d' ' -f1)
+          G_BYTES=$(stat -c %s app-android/packages/pixelos-a16.guards.txt)
+          # Must match the sizes.txt entry for G_SHA (SetDownloader verifies both byte length and sha256).
+          grep -qx "$G_SHA $G_BYTES" app-android/packages/sizes.txt
+          cp app-android/packages/pixelos-a16.guards.txt "dist/xos16-jar/$G_SHA"
+          gh release upload "$TAG" "dist/xos16-jar/$G_SHA" --repo "$REPO" --clobber
+          mkdir -p "$RUNNER_TEMP/verifydl"
+          for SUM in "$JAR_SHA256" "$G_SHA"; do
+            URL="https://github.com/$REPO/releases/download/$TAG/$SUM"
+            echo "Downloading anonymously to verify: $URL"
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/verifydl/$SUM" "$URL"
+            echo "$SUM  $RUNNER_TEMP/verifydl/$SUM" | sha256sum -c -
+          done
+
+      - name: Test logging
+        run: |
+          cat > "$RUNNER_TEMP/testlog.init.gradle" <<'GRADLE'
+          allprojects {
+            tasks.withType(Test).configureEach {
+              testLogging {
+                events "failed"
+                exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                showCauses = true
+                showStackTraces = false
+              }
+            }
+          }
+          GRADLE
+
+      - name: Unit tests (core model, core safety)
+        working-directory: app-android
+        run: ./gradlew --init-script "$RUNNER_TEMP/testlog.init.gradle" --max-workers=3 :core:model:test :core:safety:test
+
+      - name: Package and stage audit tests (PackagesTest, StageAuditTest)
+        working-directory: app-android
+        run: ./gradlew --init-script "$RUNNER_TEMP/testlog.init.gradle" --max-workers=3 :core:root:testDebugUnitTest --tests '*PackagesTest' --tests '*StageAuditTest'
+
+      - name: Commit and push the 6 packaging pin files
+        id: pins
+        if: ${{ inputs.push_pins }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- \
+            app-android/core/model/src/main/kotlin/com/fahadali/oneos/core/model/PackageSets.kt \
+            app-android/app/src/full/assets/root/oneos_root.sh \
+            app-android/packages/pixelos-a16.guards.txt \
+            app-android/packages/pixelos-a16.sha256 \
+            app-android/packages/sizes.txt \
+            app-android/packages/remote.txt
+          if git diff --cached --quiet; then
+            echo "Packaging pins already up to date in git."
+          else
+            git commit -m "pixelos-a16: pin framework_patched_xos16.jar (${JAR_SHA256:0:12})"
+          fi
+          PUSHED_HEAD=""
+          if [ "${{ github.ref_type }}" = "branch" ]; then
+            git push origin "HEAD:${{ github.ref_name }}"
+            PUSHED_HEAD="$(git rev-parse HEAD)"
+          else
+            echo "::warning::Triggered on non-branch ${{ github.ref }}; pins are in this build but were not pushed to a branch."
+          fi
+          echo "target_sha=${PUSHED_HEAD:-$GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Skip lint-vital (saves about 6 minutes on release builds)
+        run: |
+          d="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"; mkdir -p "$d"
+          cat > "$d/skip-lint-vital.gradle" <<'GRADLE'
+          gradle.taskGraph.whenReady { graph ->
+            graph.allTasks.each { t -> if (t.name.startsWith('lintVital')) t.enabled = false }
+          }
+          GRADLE
+
+      - name: Signing key and build variant
+        id: sign
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          WANT: ${{ inputs.variant || 'auto' }}
+          SAVED_AS_VARS: ${{ vars.ANDROID_KEYSTORE_B64 != '' && 'yes' || 'no' }}
+        run: |
+          set -eu
+          have=false
+          if [ -n "${KS_B64:-}" ] && [ -n "${KS_PASS:-}" ] && [ -n "${KS_ALIAS:-}" ] && [ -n "${KEY_PASS:-}" ]; then have=true; fi
+          if [ "$have" = false ] && [ "$SAVED_AS_VARS" = yes ]; then
+            echo "::warning::The ANDROID_* values are saved as repository VARIABLES (plain text). Add them under the Secrets tab instead and delete the variables."
+          fi
+          case "$WANT" in
+            auto)    if [ "$have" = true ]; then v=release; else v=debug; fi ;;
+            debug)   v=debug ;;
+            release) if [ "$have" = true ]; then v=release; else echo "::error::variant=release needs the ANDROID_* secrets (run make-keystore.yml first)"; exit 1; fi ;;
+          esac
+          if [ "$v" = release ]; then
+            d="$HOME/.oneos-release"; mkdir -p "$d"
+            printf '%s' "$KS_B64" | base64 -d > "$d/oneos-release.jks"
+            {
+              echo "storeFile=$d/oneos-release.jks"
+              echo "storePassword=$KS_PASS"
+              echo "keyAlias=$KS_ALIAS"
+              echo "keyPassword=$KEY_PASS"
+            } > "$d/keystore.properties"
+            chmod 600 "$d/oneos-release.jks" "$d/keystore.properties"
+          else
+            echo "::warning::No signing key: building DEBUG APKs with a throwaway key. Uninstall the old OneOS app before installing if Android reports a signature conflict."
+          fi
+          echo "variant=$v" >> "$GITHUB_OUTPUT"
+          if [ "$v" = release ]; then echo "gradle=Release" >> "$GITHUB_OUTPUT"; echo "gm=release" >> "$GITHUB_OUTPUT"
+          else echo "gradle=Debug" >> "$GITHUB_OUTPUT"; echo "gm=--debug" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Build and stage the guest manager APK
+        run: scripts/build-guest-manager.sh ${{ steps.sign.outputs.gm }}
+
+      - name: Build OneOS and OneOS Probe (default a17OnA16=true, packSets=false)
+        working-directory: app-android
+        run: >
+          ./gradlew --stacktrace --max-workers=3
+          assembleFull${{ steps.sign.outputs.gradle }}
+          assembleProbe${{ steps.sign.outputs.gradle }}
+
+      - name: Collect APKs
+        id: apks
+        run: |
+          set -eu
+          v="${{ steps.sign.outputs.variant }}"
+          head_sha="${{ steps.pins.outputs.target_sha || github.sha }}"
+          short="$(git rev-parse --short HEAD)"
+          mkdir -p dist/apk
+          cp "app-android/app/build/outputs/apk/full/$v/app-full-$v.apk"   "dist/apk/OneOS-$v-$short.apk"
+          cp "app-android/app/build/outputs/apk/probe/$v/app-probe-$v.apk" "dist/apk/OneOS-Probe-$v-$short.apk"
+          ls -lh dist/apk
+          {
+            echo "short=$short"
+            echo "head_sha=$head_sha"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### OneOS X6873 build $short ($v)"
+            echo
+            echo "- framework_patched_xos16.jar sha256: \`$JAR_SHA256\` ($JAR_BYTES bytes)"
+            echo "- hosted at: \`gh:${{ steps.rel.outputs.repo }}:${{ steps.rel.outputs.tag }}\`"
+            echo
+            for f in dist/apk/*.apk; do echo "- \`$(basename "$f")\`  $(du -h "$f" | cut -f1)  sha256 \`$(sha256sum "$f" | cut -c1-16)…\`"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APKs (workflow artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: OneOS-apks-${{ steps.apks.outputs.short }}
+          path: dist/apk/*.apk
+          retention-days: 30
+
+      - name: Upload xos16 jar + guards asset + build.env (workflow artifact backup)
+        uses: actions/upload-artifact@v4
+        with:
+          name: xos16-camera-jar
+          path: |
+            dist/xos16-jar/build.env
+            dist/xos16-jar/${{ env.JAR_SHA256 }}
+            app-android/packages/pixelos-a16.guards.txt
+          retention-days: 30
+
+      - name: Publish pre-release ci-latest (direct APK download)
+        if: ${{ inputs.publish_apk }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          gh release delete ci-latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create ci-latest dist/apk/*.apk --prerelease --target "${{ steps.apks.outputs.head_sha }}" \
+            --title "CI build ${{ steps.apks.outputs.short }} (${{ steps.sign.outputs.variant }}, XOS16 cam jar)" \
+            --notes "Built by Build XOS 16 camera jar + APK (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). Includes framework_patched_xos16.jar in pixelos-a16 and X6873 ROM fixes. Variant: ${{ steps.sign.outputs.variant }}."
+
+      - name: Upload build/test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xos16-build-reports
+          path: |
+            **/build/reports/**
+            **/build/outputs/logs/**
+          if-no-files-found: ignore
+          retention-days: 7
