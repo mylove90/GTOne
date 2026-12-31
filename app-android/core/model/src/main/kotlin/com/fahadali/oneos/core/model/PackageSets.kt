@@ -1235,7 +1235,10 @@ object PackageSets {
         approxBytes = bytes,
     )
 
-    val LINEAGE_A16 = aospA16(LINEAGE, ID_LINEAGE_A16, "out/overlays_lineage_a16_r8", 717_710_958L + 1_256L + 3_534_848L + 376L) // r2: OneOSSehTouch refresh; r3: telephonycore telecom resources fix (+3_534_848 B)
+    // gt30pro: XOS 16 camera codes (framework_patched_xos16.jar) alongside One UI 8/8.5 jars on lineage-a16 too.
+    val LINEAGE_A16 = aospA16(LINEAGE, ID_LINEAGE_A16, "out/overlays_lineage_a16_r8", 717_710_958L + 1_256L + 3_534_848L + 376L).let { base -> // r2: OneOSSehTouch refresh; r3: telephonycore telecom resources fix (+3_534_848 B)
+        base.copy(files = base.files + PackageFile("framework_patched_xos16.jar", FileRole.GUARD_JAR), approxBytes = base.approxBytes + 45170058L)
+    }
     // gt30pro: XOS 16 camera codes (framework_patched_xos16.jar) alongside One UI 8/8.5 jars; only this set carries it.
     val PIXELOS_A16 = aospA16(PIXELOS, ID_PIXELOS_A16, "out/overlays_pixelos_a16_r8", 688_569_007L + 1_392L + 3_477_504L + 344L).let { base ->
         base.copy(files = base.files + PackageFile("framework_patched_xos16.jar", FileRole.GUARD_JAR), approxBytes = base.approxBytes + 45564752L)

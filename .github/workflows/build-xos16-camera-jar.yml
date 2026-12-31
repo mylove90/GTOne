@@ -1,17 +1,20 @@
 name: Build XOS 16 camera jar + APK
 
 # One manual run does everything on GitHub's runner and bandwidth (nothing large downloads on your phone/PC):
-#   1. Downloads pixelos-a16's published framework_patched.jar (~45 MB) from fahadalijaved/OneOS-files.
-#   2. Streams ONLY the blocks of the PixelOS 17 image's system/framework/framework.jar (scripts/image-pull.py),
-#      never downloading/unpacking the 2.56 GB image or OxygenOS anywhere except transient runner stream blocks.
+#   1. Downloads the chosen set's published framework_patched.jar (~45 MB) from fahadalijaved/OneOS-files.
+#   2. Streams ONLY the blocks of that set's guest image system/framework/framework.jar (scripts/image-pull.py),
+#      never downloading/unpacking the ~1-2.6 GB image anywhere except transient runner stream blocks.
+#      Default set_id is lineage-a16 (LineageOS 24, lineage24-infiniti image). pixelos-a16 is already pinned on main
+#      and keeps its existing pin and xos16-cam assets untouched when set_id=lineage-a16.
 #   3. Builds framework_patched_xos16.jar with the official scripts/make-a16-set.sh recipe (a16_camera.py, host xos16)
-#      via scripts/patch-built-jar.sh.
+#      via scripts/patch-built-jar.sh. Lineage's jar binds Lineage's own framework_patched.jar, not PixelOS's.
 #   4. Hosts the jar as a GitHub Release asset named by its SHA-256 on tag xos16-cam (NOT ci-latest, which is replaced).
-#   5. Pins that jar into pixelos-a16 ONLY (PackageSets.kt PIXELOS_A16, oneos_root.sh set_files pixelos-a16 line,
-#      packages/{pixelos-a16.guards.txt,pixelos-a16.sha256,sizes.txt,remote.txt}, plus the byte-identical classpath
-#      mirror copies in core/model/src/test/resources/packages/pixelos-a16.{guards.txt,sha256} that PackageSetsTest
-#      reads). Never touches profiles, choices, gates or installd tables. Other sets (LINEAGE_A16, INFINITYX_A16,
-#      PIXELOS) and all other test-resource fixtures are untouched.
+#      Content-addressed names mean lineage-a16's jar never collides with or replaces pixelos-a16's jar asset.
+#   5. Pins that jar into the chosen set ONLY (PackageSets.kt target val's own .let block, oneos_root.sh set_files
+#      line for that set, packages/<set>.guards.txt, <set>.sha256, sizes.txt, remote.txt, plus the byte-identical
+#      classpath mirror copies in core/model/src/test/resources/packages/<set>.{guards.txt,sha256} that
+#      PackageSetsTest reads). Never touches profiles, choices, gates or installd tables. Other sets (INFINITYX_A16,
+#      LINEAGE, PIXELOS, and pixelos-a16 when set_id=lineage-a16) are untouched.
 #   6. Runs PackageSets/Packages/StageAudit and core model unit tests, builds the OneOS + Probe APKs exactly like
 #      build.yml (default a17OnA16=true, packSets=false), commits the 8 packaging pin/mirror files to this branch,
 #      and updates ci-latest LAST so a failed jar/test step never replaces a working APK with a broken one.
@@ -19,12 +22,17 @@ name: Build XOS 16 camera jar + APK
 on:
   workflow_dispatch:
     inputs:
+      set_id:
+        description: 'Package set to pin the jar into. Default lineage-a16 (enables LineageOS 24 camera; leaves pixelos-a16 pins untouched).'
+        type: choice
+        options: [lineage-a16, pixelos-a16]
+        default: lineage-a16
       files_repo:
         description: 'Public owner/repo to host the jar release asset. Empty = this repository (must be public so the phone can download without a token).'
         type: string
         default: ''
       release_tag:
-        description: 'Release tag for the jar (lowercase [a-z0-9][a-z0-9.-], max 40 chars; do NOT use ci-latest)'
+        description: 'Release tag for the jar and updated guards.txt (lowercase [a-z0-9][a-z0-9.-], max 40 chars; do NOT use ci-latest)'
         type: string
         default: 'xos16-cam'
       variant:
@@ -58,6 +66,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    env:
+      SET_ID: ${{ inputs.set_id || 'lineage-a16' }}
     steps:
       - name: Check out
         uses: actions/checkout@v4
@@ -150,22 +160,45 @@ jobs:
           [ "$VER" = "3.0.3" ] || { echo "apktool --version printed '$VER'"; exit 1; }
           echo "APKTOOL=$RUNNER_TEMP/apktool.jar" >> "$GITHUB_ENV"
 
-      - name: Download pixelos-a16 base framework_patched.jar (hash-pinned)
+      - name: Select base jar and image for the target set
         run: |
           set -euo pipefail
-          BASE_SHA=08939e10f9fcf4576d41f55209e60a2d478699763b6239164ceda3df8e0d1d58
-          LIST_SHA=$(awk '$2 == "framework_patched.jar" { print $1 }' app-android/packages/pixelos-a16.sha256)
-          [ "$LIST_SHA" = "$BASE_SHA" ] || { echo "::error::pixelos-a16.sha256 lists framework_patched.jar as $LIST_SHA, expected $BASE_SHA"; exit 1; }
+          case "$SET_ID" in
+            lineage-a16)
+              BASE_SHA="e3a6a75dc5b03452384a27deca83f2153942e102b2ddc293afcf4d71d66ac4f3"
+              IMG_URL="https://huggingface.co/datasets/fahadalijaved/OneOS-mirror/resolve/main/images/OneOS_LineageOS24_OnePlus15.img.gz"
+              IMG_LABEL="LineageOS 24 OnePlus 15"
+              ;;
+            pixelos-a16)
+              BASE_SHA="08939e10f9fcf4576d41f55209e60a2d478699763b6239164ceda3df8e0d1d58"
+              IMG_URL="https://huggingface.co/datasets/fahadalijaved/OneOS-mirror/resolve/main/images/OneOS_PixelOS17_POCOF7.img.gz"
+              IMG_LABEL="PixelOS 17 POCO F7"
+              ;;
+            *)
+              echo "::error::unsupported set_id '$SET_ID'"
+              exit 1
+              ;;
+          esac
+          {
+            echo "BASE_SHA=$BASE_SHA"
+            echo "IMG_URL=$IMG_URL"
+            echo "IMG_LABEL=$IMG_LABEL"
+          } >> "$GITHUB_ENV"
+
+      - name: Download base framework_patched.jar for target set (hash-pinned)
+        run: |
+          set -euo pipefail
+          LIST_SHA=$(awk '$2 == "framework_patched.jar" { print $1 }' "app-android/packages/${SET_ID}.sha256")
+          [ "$LIST_SHA" = "$BASE_SHA" ] || { echo "::error::${SET_ID}.sha256 lists framework_patched.jar as $LIST_SHA, expected $BASE_SHA"; exit 1; }
           mkdir -p "$RUNNER_TEMP/base"
           curl -fL --retry 3 --retry-delay 2 -o "$RUNNER_TEMP/base/framework_patched.jar" \
             "https://github.com/fahadalijaved/OneOS-files/releases/download/sets-2/$BASE_SHA"
           echo "$BASE_SHA  $RUNNER_TEMP/base/framework_patched.jar" | sha256sum -c -
 
-      - name: Pull system/framework/framework.jar from the PixelOS 17 image (streamed blocks only)
+      - name: Pull system/framework/framework.jar from target set's guest image (streamed blocks only)
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/imgpull"
-          IMG_URL="https://huggingface.co/datasets/fahadalijaved/OneOS-mirror/resolve/main/images/OneOS_PixelOS17_POCOF7.img.gz"
           ok=0
           for attempt in 1 2 3; do
             if python3 scripts/image-pull.py "$IMG_URL" "$RUNNER_TEMP/imgpull" system/framework/framework.jar; then
@@ -175,7 +208,7 @@ jobs:
             echo "image-pull attempt $attempt failed; retrying in 10s (reusing .cache.img blocks)..."
             sleep 10
           done
-          [ "$ok" = 1 ] || { echo "::error::could not pull system/framework/framework.jar from the PixelOS 17 image"; exit 1; }
+          [ "$ok" = 1 ] || { echo "::error::could not pull system/framework/framework.jar from $IMG_LABEL image"; exit 1; }
           python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None and "classes.dex" in z.namelist()' \
             "$RUNNER_TEMP/imgpull/framework.jar"
           ls -lh "$RUNNER_TEMP/imgpull/framework.jar"
@@ -206,7 +239,7 @@ jobs:
           gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 || \
             gh release create "$TAG" --repo "$REPO" --prerelease --target "$GITHUB_SHA" \
               --title "XOS 16 camera jar ($TAG)" \
-              --notes "framework_patched_xos16.jar for pixelos-a16 (Infinix GT 30 Pro / XOS 16). Asset is named by SHA-256 and pinned in packages/remote.txt; phones download it by URL. Do not rename or delete the tag/asset."
+              --notes "framework_patched_xos16.jar (Infinix GT 30 Pro / XOS 16). Assets are named by SHA-256 and pinned in packages/remote.txt; phones download them by URL. Do not rename or delete the tag or existing assets."
           gh release upload "$TAG" "$JAR_ASSET" --repo "$REPO" --clobber
           URL="https://github.com/$REPO/releases/download/$TAG/$JAR_SHA256"
           echo "Verifying phone download URL without a token: $URL"
@@ -219,10 +252,10 @@ jobs:
           print(f"anonymous download OK ({len(b)} probe bytes, PK zip header)")
           PY
 
-      - name: Pin framework_patched_xos16.jar into pixelos-a16 (packaging metadata only)
+      - name: Pin framework_patched_xos16.jar into target set (packaging metadata only)
         run: |
           set -euo pipefail
-          python3 scripts/update-xos16-set.py "$JAR_SHA256" "$JAR_BYTES" "gh:${{ steps.rel.outputs.repo }}:${{ steps.rel.outputs.tag }}"
+          python3 scripts/update-xos16-set.py "$JAR_SHA256" "$JAR_BYTES" "gh:${{ steps.rel.outputs.repo }}:${{ steps.rel.outputs.tag }}" "$SET_ID"
 
       - name: Host updated guards.txt under its new SHA-256 and verify BOTH assets end-to-end
         env:
@@ -231,11 +264,13 @@ jobs:
           set -euo pipefail
           REPO="${{ steps.rel.outputs.repo }}"
           TAG="${{ steps.rel.outputs.tag }}"
-          G_SHA=$(sha256sum app-android/packages/pixelos-a16.guards.txt | cut -d' ' -f1)
-          G_BYTES=$(stat -c %s app-android/packages/pixelos-a16.guards.txt)
-          # Must match the sizes.txt entry for G_SHA (SetDownloader verifies both byte length and sha256).
+          G_SHA=$(sha256sum "app-android/packages/${SET_ID}.guards.txt" | cut -d' ' -f1)
+          G_BYTES=$(stat -c %s "app-android/packages/${SET_ID}.guards.txt")
+          # Must match the sizes.txt entry for G_SHA and remote.txt source (SetDownloader checks size, sha256 and URL).
           grep -qx "$G_SHA $G_BYTES" app-android/packages/sizes.txt
-          cp app-android/packages/pixelos-a16.guards.txt "dist/xos16-jar/$G_SHA"
+          grep -qx "$G_SHA gh:$REPO:$TAG" app-android/packages/remote.txt
+          grep -qx "$JAR_SHA256 gh:$REPO:$TAG" app-android/packages/remote.txt
+          cp "app-android/packages/${SET_ID}.guards.txt" "dist/xos16-jar/$G_SHA"
           gh release upload "$TAG" "dist/xos16-jar/$G_SHA" --repo "$REPO" --clobber
           mkdir -p "$RUNNER_TEMP/verifydl"
           for SUM in "$JAR_SHA256" "$G_SHA"; do
@@ -280,24 +315,47 @@ jobs:
           ALLOWED=(
             app-android/core/model/src/main/kotlin/com/fahadali/oneos/core/model/PackageSets.kt
             app-android/app/src/full/assets/root/oneos_root.sh
-            app-android/packages/pixelos-a16.guards.txt
-            app-android/packages/pixelos-a16.sha256
+            "app-android/packages/${SET_ID}.guards.txt"
+            "app-android/packages/${SET_ID}.sha256"
             app-android/packages/sizes.txt
             app-android/packages/remote.txt
-            app-android/core/model/src/test/resources/packages/pixelos-a16.guards.txt
-            app-android/core/model/src/test/resources/packages/pixelos-a16.sha256
+            "app-android/core/model/src/test/resources/packages/${SET_ID}.guards.txt"
+            "app-android/core/model/src/test/resources/packages/${SET_ID}.sha256"
           )
-          python3 - "${ALLOWED[@]}" <<'PY'
+          python3 - "$SET_ID" "${ALLOWED[@]}" <<'PY'
           import subprocess, sys
-          allowed = set(sys.argv[1:])
+          set_id = sys.argv[1]
+          allowed = set(sys.argv[2:])
           out = subprocess.check_output(
               ['git', '-c', 'core.fileMode=false', 'status', '--porcelain', '--untracked-files=no'], text=True
           )
           changed = {line[3:].strip() for line in out.splitlines() if line.strip()}
           bad = changed - allowed
           if bad:
-              raise SystemExit(f"refusing to commit: unexpected modified tracked files outside the 8 packaging paths: {sorted(bad)}")
-          print(f"Changed tracked files ({len(changed)}) all within the 8 allowed packaging paths.")
+              raise SystemExit(f"refusing to commit: unexpected modified tracked files outside the 8 packaging paths for {set_id}: {sorted(bad)}")
+          print(f"Changed tracked files ({len(changed)}) all within the 8 allowed packaging paths for {set_id}.")
+
+          # oneos_root.sh: only this set's `set_files` echo line may differ (gates, SET_* vars, set_image untouched).
+          sh_diff = subprocess.check_output(
+              ['git', '-c', 'core.fileMode=false', 'diff', '-U0', '--', 'app-android/app/src/full/assets/root/oneos_root.sh'], text=True
+          )
+          tag = f"        {set_id}) echo "
+          for l in sh_diff.splitlines():
+              if l.startswith(('+', '-')) and not l.startswith(('+++', '---')) and not l[1:].startswith(tag):
+                  raise SystemExit(f"refusing to commit: oneos_root.sh change outside {set_id} set_files line: {l}")
+
+          # PackageSets.kt: only the target set's own declaration lines / .let wrapper may differ.
+          kt_val = 'PIXELOS_A16' if set_id == 'pixelos-a16' else 'LINEAGE_A16'
+          kt_diff = subprocess.check_output(
+              ['git', '-c', 'core.fileMode=false', 'diff', '-U0', '--', 'app-android/core/model/src/main/kotlin/com/fahadali/oneos/core/model/PackageSets.kt'], text=True
+          )
+          for l in kt_diff.splitlines():
+              if l.startswith(('+', '-')) and not l.startswith(('+++', '---')):
+                  body = l[1:]
+                  if kt_val in body or 'framework_patched_xos16.jar' in body or body.strip() == '}':
+                      continue
+                  raise SystemExit(f"refusing to commit: PackageSets.kt change outside {kt_val} block: {l}")
+          print(f"Diff scope checks OK (oneos_root.sh and PackageSets.kt limited to {set_id}).")
           PY
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -305,7 +363,7 @@ jobs:
           if git diff --cached --quiet; then
             echo "Packaging pins already up to date in git."
           else
-            git commit -m "pixelos-a16: pin framework_patched_xos16.jar (${JAR_SHA256:0:12})"
+            git commit -m "${SET_ID}: pin framework_patched_xos16.jar (${JAR_SHA256:0:12})"
           fi
           PUSHED_HEAD=""
           if [ "${{ github.ref_type }}" = "branch" ]; then
@@ -392,6 +450,7 @@ jobs:
           {
             echo "### OneOS X6873 build $short ($v)"
             echo
+            echo "- target package set: \`$SET_ID\`"
             echo "- framework_patched_xos16.jar sha256: \`$JAR_SHA256\` ($JAR_BYTES bytes)"
             echo "- hosted at: \`gh:${{ steps.rel.outputs.repo }}:${{ steps.rel.outputs.tag }}\`"
             echo
@@ -408,11 +467,11 @@ jobs:
       - name: Upload xos16 jar + guards asset + build.env (workflow artifact backup)
         uses: actions/upload-artifact@v4
         with:
-          name: xos16-camera-jar
+          name: xos16-camera-jar-${{ env.SET_ID }}
           path: |
             dist/xos16-jar/build.env
             dist/xos16-jar/${{ env.JAR_SHA256 }}
-            app-android/packages/pixelos-a16.guards.txt
+            app-android/packages/${{ env.SET_ID }}.guards.txt
           retention-days: 30
 
       - name: Publish pre-release ci-latest (direct APK download)
@@ -424,7 +483,7 @@ jobs:
           gh release delete ci-latest --yes --cleanup-tag 2>/dev/null || true
           gh release create ci-latest dist/apk/*.apk --prerelease --target "${{ steps.apks.outputs.head_sha }}" \
             --title "CI build ${{ steps.apks.outputs.short }} (${{ steps.sign.outputs.variant }}, XOS16 cam jar)" \
-            --notes "Built by Build XOS 16 camera jar + APK (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). Includes framework_patched_xos16.jar in pixelos-a16 and X6873 ROM fixes. Variant: ${{ steps.sign.outputs.variant }}."
+            --notes "Built by Build XOS 16 camera jar + APK (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). Includes framework_patched_xos16.jar in $SET_ID (pixelos-a16 also carries its XOS16 jar) and X6873 ROM fixes. Variant: ${{ steps.sign.outputs.variant }}."
 
       - name: Upload build/test reports on failure
         if: failure()
