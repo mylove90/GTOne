@@ -48,7 +48,8 @@ STORE_ONLY=0
 FULL=0
 selected() {
     [ "${ONEOS_GUEST_GMS:-1}" = 1 ] && [ "${ONEOS_GUEST_HIDE_GMS:-0}" != 1 ] || return 1
-    if grep -q -E '"set": *"lineage"' "$STAGE/session/current.json" 2>/dev/null; then
+    # Match any Lineage set name (e.g. "lineage", "lineage-a16"), not only the exact "lineage" value.
+    if grep -q -E '"set"[[:space:]]*:[[:space:]]*"lineage' "$STAGE/session/current.json" 2>/dev/null; then
         FULL=1
         return 0
     fi
@@ -79,6 +80,8 @@ copy_app() { # <package> <name>
     while IFS= read -r source; do
         case "$source" in
             /data/app/*/*.apk|/product/*/*.apk|/system/*/*.apk|/system_ext/*/*.apk) ;;
+            # Transsion/XOS regional partitions (e.g. /tr_region/priv-app/GoogleServicesFramework/...).
+            /tr_*/*/*.apk) ;;
             /apex/com.google.android.gmssystem/priv-app/*/*.apk) ;;
             *) WHY="unexpected APK path $source"; return 1 ;;
         esac
