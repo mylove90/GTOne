@@ -31,6 +31,12 @@ public final class OneOSBootStatus {
         String generation = args[1];
         if (!generation.equals(read(dir, "generation", ""))) { System.err.println("Retired handoff generation " + generation); return; }
         System.err.println("Starting OneOS handoff " + generation + " in " + dir);
+        // 2026-12-26 (Infinix GT 30 Pro, XOS 16): the layer was made first and the size asked after. While the host's system_server is
+        // down (the return) the size could not be read (SurfaceControl.getPhysicalDisplayIds is gone in AOSP Android 14 and up), the
+        // worker died with a layer that never got a frame, and the screen showed noise. No size: no layer, the boot animation stays.
+        int[] size = dimensions(dir);
+        if (size == null) { System.err.println("No display size yet; no handoff layer drawn"); return; }
+        System.err.println("Handoff size " + size[0] + "x" + size[1]);
         Class<?> sc = Class.forName("android.view.SurfaceControl");
         Object builder = Class.forName("android.view.SurfaceControl$Builder").getConstructor().newInstance();
         call(builder, "setName", new Class<?>[]{String.class}, "OneOS handoff status");
@@ -43,8 +49,6 @@ public final class OneOSBootStatus {
         call(transaction, "show", new Class<?>[]{sc}, layer);
         call(transaction, "apply", new Class<?>[]{});
         System.err.println("Handoff transaction applied");
-        int[] size = dimensions();
-        System.err.println("Handoff size " + size[0] + "x" + size[1]);
         Class<?> blast = Class.forName("android.graphics.BLASTBufferQueue");
         Object queue;
         try {
@@ -71,8 +75,8 @@ public final class OneOSBootStatus {
         long deadline = android.os.SystemClock.elapsedRealtime() + 600_000;
         try {
             while (generation.equals(read(dir, "generation", "")) && !new File(dir, "stop").exists() && android.os.SystemClock.elapsedRealtime() < deadline) {
-                int[] current = dimensions();
-                if (current[0] != size[0] || current[1] != size[1]) {
+                int[] current = liveDimensions();  // null while the display manager is down (the return): keep the size we have
+                if (current != null && (current[0] != size[0] || current[1] != size[1])) {
                     size = current;
                     call(queue, "update", new Class<?>[]{sc, int.class, int.class, int.class}, layer, size[0], size[1], 1);
                 }
@@ -126,21 +130,43 @@ public final class OneOSBootStatus {
         float measured = p.measureText(s);
         if (measured > width) p.setTextSize(p.getTextSize() * width / measured);
     }
-    private static int[] dimensions() throws Exception {
+    /** The display size: live (the display manager, then the physical display ids of SurfaceControl or DisplayControl), else the last one seen on this phone; null if none. */
+    private static int[] dimensions(File dir) {
+        int[] size = liveDimensions();
+        File dataDir = dir.getParentFile();
+        if (size != null) {
+            try { Files.write(new File(dataDir, "oneos_display_size").toPath(), (size[0] + "x" + size[1] + "\n").getBytes("UTF-8")); }
+            catch (Exception ignored) { }
+            return size;
+        }
+        String[] parts = read(dataDir, "oneos_display_size", "").split("x");
+        if (parts.length == 2) {
+            try {
+                int w = Integer.parseInt(parts[0].trim()), h = Integer.parseInt(parts[1].trim());
+                if (w > 0 && h > 0) return new int[]{w, h};
+            } catch (NumberFormatException ignored) { }
+        }
+        return null;
+    }
+    private static int[] liveDimensions() {
         try {
             Class<?> dm = Class.forName("android.hardware.display.DisplayManagerGlobal");
             Object instance = dm.getMethod("getInstance").invoke(null);
             Object info = dm.getMethod("getDisplayInfo", int.class).invoke(instance, 0);
             return new int[]{info.getClass().getField("logicalWidth").getInt(info), info.getClass().getField("logicalHeight").getInt(info)};
-        } catch (Exception unavailable) {
-            Class<?> sc = Class.forName("android.view.SurfaceControl");
-            long[] ids = (long[])sc.getMethod("getPhysicalDisplayIds").invoke(null);
-            Object info = sc.getMethod("getDynamicDisplayInfo", long.class).invoke(null, ids[0]);
-            int active = info.getClass().getField("activeDisplayModeId").getInt(info);
-            Object[] modes = (Object[])info.getClass().getField("supportedDisplayModes").get(info);
-            for (Object mode : modes) if (mode.getClass().getField("id").getInt(mode) == active)
-                return new int[]{mode.getClass().getField("width").getInt(mode), mode.getClass().getField("height").getInt(mode)};
-            throw unavailable;
+        } catch (Throwable unavailable) { }
+        // One UI still has SurfaceControl.getPhysicalDisplayIds; AOSP Android 14 and up moved it to DisplayControl.
+        for (String holder : new String[]{"android.view.SurfaceControl", "android.view.DisplayControl"}) {
+            try {
+                long[] ids = (long[]) Class.forName(holder).getMethod("getPhysicalDisplayIds").invoke(null);
+                Class<?> sc = Class.forName("android.view.SurfaceControl");
+                Object info = sc.getMethod("getDynamicDisplayInfo", long.class).invoke(null, ids[0]);
+                int active = info.getClass().getField("activeDisplayModeId").getInt(info);
+                Object[] modes = (Object[]) info.getClass().getField("supportedDisplayModes").get(info);
+                for (Object mode : modes) if (mode.getClass().getField("id").getInt(mode) == active)
+                    return new int[]{mode.getClass().getField("width").getInt(mode), mode.getClass().getField("height").getInt(mode)};
+            } catch (Throwable unavailable) { }
         }
+        return null;
     }
 }
