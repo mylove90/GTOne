@@ -30,6 +30,28 @@ public final class OneOSUdfps {
         return p != null ? p : image;
     }
 
+    /**
+     * 0.6.0: sensor type override for AIDL guests where HAL reports rear/unknown but the hardware is UDFPS.
+     * guest_prepare.sh writes /data/system/oneos_udfps_type ("optical" or "ultrasonic", or numeric AOSP
+     * FingerprintSensorType). Returns -1 when unknown.
+     */
+    public static int type() {
+        try {
+            File f = new File("/data/system/oneos_udfps_type");
+            if (!f.isFile() || f.length() > 16) return -1;
+            String line;
+            try (BufferedReader r = new BufferedReader(new FileReader(f))) { line = r.readLine(); }
+            if (line == null) return -1;
+            line = line.trim();
+            if ("3".equals(line) || "optical".equals(line) || "UDFPS_OPTICAL".equals(line)) return 3;
+            if ("2".equals(line) || "ultrasonic".equals(line) || "UDFPS_ULTRASONIC".equals(line)) return 2;
+            int v = Integer.parseInt(line);
+            return (v >= 0 && v <= 10) ? v : -1;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
     private static int[] read() {
         try {
             File f = new File("/data/system/oneos_udfps");

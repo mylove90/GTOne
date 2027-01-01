@@ -33,41 +33,103 @@ SENSOR_MARK = "# OneOS: the workaround place for any sensor type"
 HEAD = re.compile(r"^\.method (?:[a-z]+ )*getWorkaroundSensorProps\(Landroid/content/Context;\)Ljava/util/List;$")
 
 
+TYPE_MARK = "# OneOS: the guest's UDFPS sensor type from oneos_udfps_type"
+
 def patch_sensor(root):
-    """Sensor.getFingerprintSensorPropertiesInternal: the workaround list for any sensor type. Returns the smali dir or None."""
+    """Sensor.getFingerprintSensorPropertiesInternal: workaround list for any sensor type, and override
+    sensorType when OneOSUdfps.type() says the hardware is UDFPS. Returns the smali dir or None."""
     hits = [os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs if os.path.join(d, f).endswith(os.sep + SENSOR_REL)]
     if len(hits) != 1:
         return None
     path = hits[0]
     lines = open(path).read().split("\n")
-    if any(SENSOR_MARK in l for l in lines):
-        return None
     starts = [i for i, l in enumerate(lines) if l.startswith(".method ") and " getFingerprintSensorPropertiesInternal(" in l]
     if len(starts) != 1:
         return None
     a = starts[0]
     b = next(i for i in range(a, len(lines)) if lines[i] == ".end method")
-    calls = [i for i in range(a, b) if SIDEFPS in lines[i]]
-    if not calls:
-        return None
-    if len(calls) != 1 or not any("Ljava/util/List;->isEmpty()Z" in lines[i] for i in range(a, calls[0])):
-        sys.exit(f"{path}: getFingerprintSensorPropertiesInternal: unexpected isAnySidefpsType use ({len(calls)})")
-    c = calls[0]
-    k = next(i for i in range(c + 1, b) if lines[i].strip())
-    m = re.fullmatch(r"\s*move-result (v\d+|p\d+)", lines[k])
-    if not m or not re.fullmatch(r"v(\d|1[0-5])", m.group(1)):
-        sys.exit(f"{path}: getFingerprintSensorPropertiesInternal: unexpected isAnySidefpsType result")
-    lines[c] = "    " + SENSOR_MARK + " (the phone's in-display sensor too)"
-    lines[k] = f"    const/4 {m.group(1)}, 0x1"
-    open(path, "w").write("\n".join(lines))
-    print("Sensor.getFingerprintSensorPropertiesInternal: the workaround place for any sensor type, not only side-key", file=sys.stderr)
-    return os.path.relpath(path, root).split(os.sep)[0]
+    changed = False
+    if not any(SENSOR_MARK in l for l in lines[a:b]):
+        calls = [i for i in range(a, b) if SIDEFPS in lines[i]]
+        if calls:
+            if len(calls) != 1 or not any("Ljava/util/List;->isEmpty()Z" in lines[i] for i in range(a, calls[0])):
+                sys.exit(f"{path}: getFingerprintSensorPropertiesInternal: unexpected isAnySidefpsType use ({len(calls)})")
+            c = calls[0]
+            k = next(i for i in range(c + 1, b) if lines[i].strip())
+            m = re.fullmatch(r"\s*move-result (v\d+|p\d+)", lines[k])
+            if not m or not re.fullmatch(r"v(\d|1[0-5])", m.group(1)):
+                sys.exit(f"{path}: getFingerprintSensorPropertiesInternal: unexpected isAnySidefpsType result")
+            lines[c] = "    " + SENSOR_MARK + " (the phone's in-display sensor too)"
+            lines[k] = f"    const/4 {m.group(1)}, 0x1"
+            changed = True
+            print("Sensor.getFingerprintSensorPropertiesInternal: the workaround place for any sensor type, not only side-key", file=sys.stderr)
+        else:
+            # AIDL (Android 14+): no sidefps gate; the workaround list is used when non-empty. Just mark as seen.
+            lines[a+1:a+1] = ["    " + SENSOR_MARK + " (AIDL: workaround list used when non-empty)"]
+            b += 1
+            changed = True
+
+    if not any(TYPE_MARK in l for l in lines[a:b]):
+        igets = [i for i in range(a, b) if re.search(r"iget-byte [vp]\d+, [vp]\d+, Landroid/hardware/biometrics/fingerprint/SensorProps;->sensorType:B", lines[i])]
+        if len(igets) == 1:
+            idx = igets[0]
+            m = re.search(r"iget-byte (v\d+|p\d+), ([vp]\d+), Landroid/hardware/biometrics/fingerprint/SensorProps;->sensorType:B", lines[idx])
+            reg = m.group(1)
+            if re.fullmatch(r"v(\d|1[0-5])", reg):
+                block = [
+                    "    " + TYPE_MARK,
+                    f"    invoke-static {{}}, {HELPER}->type()I",
+                    f"    move-result {reg}",
+                    f"    if-lez {reg}, :oneos_udfps_type_done",
+                    "    " + lines[idx].strip(),
+                    "    :oneos_udfps_type_done",
+                ]
+                lines[idx+1:idx+1] = block
+                b += len(block)
+                changed = True
+                print("Sensor.getFingerprintSensorPropertiesInternal: sensorType overridden by OneOSUdfps.type() when present", file=sys.stderr)
+            else:
+                print("guest_udfps_location: sensorType register not v0-v15, skip type override", file=sys.stderr)
+        elif igets:
+            print("guest_udfps_location: unexpected sensorType iget count, skip type override", file=sys.stderr)
+        else:
+            print("guest_udfps_location: no SensorProps.sensorType iget found, skip type override", file=sys.stderr)
+
+    if not changed and any(TYPE_MARK in l for l in lines[a:b]):
+        return os.path.relpath(path, root).split(os.sep)[0]
+    if changed:
+        open(path, "w", encoding="utf-8").write("\n".join(lines))
+        return os.path.relpath(path, root).split(os.sep)[0]
+    return None
+
+
+def ensure_helper(root, near_path=None):
+    src = os.path.join(HERE, "OneOSUdfps.smali")
+    pkg = os.path.dirname(REL)
+    helpers = [os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs if f == "OneOSUdfps.smali" and os.path.join(d, f).endswith(os.sep + os.path.join(pkg, "OneOSUdfps.smali"))]
+    if len(helpers) > 1:
+        sys.exit(f"guest_udfps_location: {len(helpers)} copies of OneOSUdfps.smali")
+    if helpers:
+        dst = helpers[0]
+    elif near_path:
+        dst = os.path.join(os.path.dirname(near_path), "OneOSUdfps.smali")
+    else:
+        prov = [os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs if os.path.join(d, f).endswith(os.sep + REL)]
+        if len(prov) != 1:
+            sys.exit("guest_udfps_location: no OneOSUdfps and no single FingerprintProvider to put it next to")
+        dst = os.path.join(os.path.dirname(prov[0]), "OneOSUdfps.smali")
+    import filecmp
+    if not (os.path.exists(dst) and filecmp.cmp(src, dst, shallow=False)):
+        shutil.copyfile(src, dst)
+        return os.path.relpath(dst, root).split(os.sep)[0]
+    return None
 
 
 def main(root):
+    changed = []
     sensor_dir = patch_sensor(root)
     if sensor_dir:
-        print(sensor_dir)
+        changed.append(sensor_dir)
     hits = [os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs if os.path.join(d, f).endswith(os.sep + REL)]
     if len(hits) != 1:
         sys.exit(f"expected one {REL}, found {len(hits)}")
@@ -75,6 +137,12 @@ def main(root):
     lines = open(path).read().split("\n")
     if any(HELPER in l for l in lines):
         print("guest_udfps_location: already in this jar", file=sys.stderr)
+        d = ensure_helper(root, path)
+        if d:
+            print("guest_udfps_location: updated OneOSUdfps.smali", file=sys.stderr)
+            changed.append(d)
+        for d in sorted(set(changed)):
+            print(d)
         return
     heads = [i for i, l in enumerate(lines) if HEAD.match(l)]
     if len(heads) != 1:
@@ -107,9 +175,13 @@ def main(root):
         "    :oneos_udfps_image",
     ]
     open(path, "w").write("\n".join(lines))
-    shutil.copyfile(os.path.join(HERE, "OneOSUdfps.smali"), os.path.join(os.path.dirname(path), "OneOSUdfps.smali"))
+    d = ensure_helper(root, path)
+    if d:
+        changed.append(d)
+    changed.append(os.path.relpath(path, root).split(os.sep)[0])
     print("FingerprintProvider.getWorkaroundSensorProps: the phone's sensor place first (OneOSUdfps)", file=sys.stderr)
-    print(os.path.relpath(path, root).split(os.sep)[0])
+    for d in sorted(set(changed)):
+        print(d)
 
 
 if __name__ == "__main__":

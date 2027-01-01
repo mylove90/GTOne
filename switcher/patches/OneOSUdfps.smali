@@ -17,6 +17,174 @@
     return-void
 .end method
 
+.method public static type()I
+    .locals 5
+
+    const/4 v0, -0x1
+
+    .line 40
+    :try_start_0
+    new-instance v1, Ljava/io/File;
+
+    const-string v2, "/data/system/oneos_udfps_type"
+
+    invoke-direct {v1, v2}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+
+    .line 41
+    invoke-virtual {v1}, Ljava/io/File;->isFile()Z
+
+    move-result v2
+
+    if-nez v2, :cond_0
+
+    return v0
+
+    .line 42
+    :cond_0
+    new-instance v2, Ljava/io/BufferedReader;
+
+    new-instance v3, Ljava/io/FileReader;
+
+    invoke-direct {v3, v1}, Ljava/io/FileReader;-><init>(Ljava/io/File;)V
+
+    invoke-direct {v2, v3}, Ljava/io/BufferedReader;-><init>(Ljava/io/Reader;)V
+    :try_end_0
+    .catchall {:try_start_0 .. :try_end_0} :catchall_2
+
+    .line 43
+    :try_start_1
+    invoke-virtual {v2}, Ljava/io/BufferedReader;->readLine()Ljava/lang/String;
+
+    move-result-object v1
+    :try_end_1
+    .catchall {:try_start_1 .. :try_end_1} :catchall_0
+
+    .line 44
+    :try_start_2
+    invoke-virtual {v2}, Ljava/io/BufferedReader;->close()V
+
+    if-nez v1, :cond_1
+
+    return v0
+
+    .line 45
+    :cond_1
+    invoke-virtual {v1}, Ljava/lang/String;->trim()Ljava/lang/String;
+
+    move-result-object v1
+
+    .line 46
+    const-string v2, "3"
+
+    invoke-virtual {v2, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v2
+
+    const/4 v3, 0x3
+
+    if-eqz v2, :cond_2
+
+    return v3
+
+    :cond_2
+    const-string v2, "optical"
+
+    invoke-virtual {v2, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v2
+
+    if-eqz v2, :cond_3
+
+    return v3
+
+    :cond_3
+    const-string v2, "UDFPS_OPTICAL"
+
+    invoke-virtual {v2, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v2
+
+    if-eqz v2, :cond_4
+
+    return v3
+
+    :cond_4
+    const-string v2, "2"
+
+    invoke-virtual {v2, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v2
+
+    const/4 v4, 0x2
+
+    if-eqz v2, :cond_5
+
+    return v4
+
+    :cond_5
+    const-string v2, "ultrasonic"
+
+    invoke-virtual {v2, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v2
+
+    if-eqz v2, :cond_6
+
+    return v4
+
+    :cond_6
+    const-string v2, "UDFPS_ULTRASONIC"
+
+    invoke-virtual {v2, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v2
+
+    if-eqz v2, :cond_7
+
+    return v4
+
+    .line 49
+    :cond_7
+    invoke-static {v1}, Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I
+
+    move-result v1
+
+    if-ltz v1, :cond_8
+
+    const/16 v2, 0xa
+
+    if-gt v1, v2, :cond_8
+
+    return v1
+
+    :cond_8
+    return v0
+
+    :catchall_0
+    move-exception v1
+
+    .line 43
+    invoke-virtual {v2}, Ljava/io/BufferedReader;->close()V
+    :try_end_2
+    .catchall {:try_start_2 .. :try_end_2} :catchall_1
+
+    goto :goto_0
+
+    :catchall_1
+    move-exception v2
+
+    :try_start_3
+    invoke-virtual {v1, v2}, Ljava/lang/Throwable;->addSuppressed(Ljava/lang/Throwable;)V
+
+    :goto_0
+    throw v1
+    :try_end_3
+    .catchall {:try_start_3 .. :try_end_3} :catchall_2
+
+    :catchall_2
+    return v0
+.end method
+
 .method public static hidlLocation([I)[I
     .locals 1
 

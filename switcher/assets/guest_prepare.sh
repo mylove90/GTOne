@@ -7239,12 +7239,20 @@ if [ "${ONEOS_GUEST_BIOMETRICS:-1}" = 1 ] && grep -q '^# biometric-remove guard'
        [ -e /sys/class/lcd/panel/local_hbm ]; then
         : > "$LFILE" && chown 1000:1000 "$LFILE" && chmod 644 "$LFILE" && $BB chcon u:object_r:system_data_file:s0 "$LFILE" 2>/dev/null
         echo "Guest biometrics: optical sensor with local HBM: the spot and Samsung's touch request on each touch"
+
+        # 0.6.0: tell the AIDL sensor-type override this is UDFPS optical (HAL may report rear).
+        TFILE=$STAGE/data/system/oneos_udfps_type
+        echo optical > "$TFILE" && chown 1000:1000 "$TFILE" && chmod 644 "$TFILE" && $BB chcon u:object_r:system_data_file:s0 "$TFILE" 2>/dev/null
     elif [ -n "$UXO" ] && [ "$(getprop ro.tr_fingerprint.local.hbm.support 2>/dev/null)" = 1 ] &&
          [ "$(getprop ro.tr_fingerprint.optical.feature.support 2>/dev/null)" = 1 ]; then
         # XOS optical sensor with local HBM (X6873): no Samsung floating_feature.xml
         # or panel node; the guest's own optical lock screen keeps its brightness.
         : > "$LFILE" && chown 1000:1000 "$LFILE" && chmod 644 "$LFILE" && $BB chcon u:object_r:system_data_file:s0 "$LFILE" 2>/dev/null
         echo "Guest biometrics: XOS optical sensor with local HBM (ro.tr_fingerprint.local.hbm.support=1)"
+
+        # 0.6.0: tell the AIDL sensor-type override this is UDFPS optical (HAL may report rear on GT30 Pro).
+        TFILE=$STAGE/data/system/oneos_udfps_type
+        echo optical > "$TFILE" && chown 1000:1000 "$TFILE" && chmod 644 "$TFILE" && $BB chcon u:object_r:system_data_file:s0 "$TFILE" 2>/dev/null
     elif [ -f "$UFILE" ] && [ "${ONEOS_GUEST_FP_SEH_NOLHBM:-1}" = 1 ] &&
          { grep -q '<SEC_FLOATING_FEATURE_BIOAUTH_CONFIG_FINGERPRINT_FEATURES>[^<]*optical' "$FF" 2>/dev/null ||
            ! grep -q '<SEC_FLOATING_FEATURE_BIOAUTH_CONFIG_FINGERPRINT_FEATURES>[^<]*ultrasonic' "$FF" 2>/dev/null; }; then
