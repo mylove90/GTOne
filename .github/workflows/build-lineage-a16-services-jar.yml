@@ -1,0 +1,199 @@
+name: Build Lineage A16 services.jar (GT30 Pro FP/GMS fixes)
+
+# Rebuilds services_patched.jar for lineage-a16 (LineageOS 24 guest) by applying the current
+# guest_udfps_location.py patch (UDFPS location + AIDL sensorType override) onto the currently
+# published lineage-a16 services_patched.jar. This is the same "patch an already-built jar" model
+# used by the XOS16 camera jar workflow (scripts/patch-built-jar.sh), but for services.jar.
+#
+# Why this is needed (GT30 Pro / Infinix X6873, Lineage guest):
+# - The AIDL fingerprint path exposed sensorType from HAL (rear) even when OneOSUdfps location was
+#   present, so Settings showed rear-sensor enrollment.
+# - XOS host GSF path is /tr_region/...; guest_google.sh now accepts /tr_* paths (source fix).
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag on this repo to host the jar asset (content-addressed by SHA-256). Do NOT use ci-latest.'
+        type: string
+        default: 'lineage-a16-services'
+      publish_release:
+        description: 'Upload rebuilt jar to the release tag on this repo (GTOne)'
+        type: boolean
+        default: true
+      push_pins:
+        description: 'Commit updated lineage-a16 sha256/sizes pins (only when publish_release=true)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate release settings
+        id: rel
+        env:
+          TAG_IN: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          TAG=$(printf '%s' "$TAG_IN" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          [ -n "$TAG" ] || { echo "::error::release_tag is required"; exit 1; }
+          if ! printf '%s' "$TAG" | grep -Eq '^[a-z0-9][a-z0-9.-]{0,39}$'; then
+            echo "::error::release_tag '$TAG' must match [a-z0-9][a-z0-9.-]{0,39}"
+            exit 1
+          fi
+          if [ "$TAG" = "ci-latest" ]; then
+            echo "::error::release_tag must not be ci-latest"
+            exit 1
+          fi
+          {
+            echo "repo=$GITHUB_REPOSITORY"
+            echo "tag=$TAG"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install tools
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zip unzip
+          chmod +x scripts/*.sh
+
+      - name: Download apktool 3.0.3
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 2 -o "$RUNNER_TEMP/apktool.jar" \
+            https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar
+          echo "APKTOOL=$RUNNER_TEMP/apktool.jar" >> "$GITHUB_ENV"
+
+      - name: Download current published lineage-a16 services_patched.jar
+        run: |
+          set -euo pipefail
+          BASE_SHA=$(awk '$2=="services_patched.jar"{print $1}' app-android/packages/lineage-a16.sha256)
+          [ -n "$BASE_SHA" ]
+          REMOTE=$(awk -v sha="$BASE_SHA" '$1==sha {print $2}' app-android/packages/remote.txt)
+          case "$REMOTE" in
+            gh:*:*)
+              REPO_AND_TAG=${REMOTE#gh:}
+              BASE_URL="https://github.com/${REPO_AND_TAG%:*}/releases/download/${REPO_AND_TAG##*:}/$BASE_SHA"
+              ;;
+            *) BASE_URL="https://github.com/fahadalijaved/OneOS-files/releases/download/sets-2/$BASE_SHA" ;;
+          esac
+          echo "Base jar: $BASE_URL"
+          mkdir -p "$RUNNER_TEMP/base"
+          curl -fL --retry 3 --retry-delay 2 -o "$RUNNER_TEMP/base/services_patched.jar" "$BASE_URL"
+          echo "$BASE_SHA  $RUNNER_TEMP/base/services_patched.jar" | sha256sum -c -
+          echo "BASE_SHA=$BASE_SHA" >> "$GITHUB_ENV"
+
+      - name: "Patch services_patched.jar (guest_udfps_location: location + AIDL sensorType)"
+        run: |
+          set -euo pipefail
+          mkdir -p dist "$RUNNER_TEMP/out"
+          bash scripts/patch-built-jar.sh \
+            "$RUNNER_TEMP/base/services_patched.jar" \
+            "$GITHUB_WORKSPACE/switcher/patches/guest_udfps_location.py" \
+            "$RUNNER_TEMP/out/services_patched.jar"
+          cp "$RUNNER_TEMP/out/services_patched.jar" dist/services_patched.jar
+          SHA=$(sha256sum dist/services_patched.jar | cut -d' ' -f1)
+          BYTES=$(stat -c %s dist/services_patched.jar)
+          echo "JAR_SHA256=$SHA" >> "$GITHUB_ENV"
+          echo "JAR_BYTES=$BYTES" >> "$GITHUB_ENV"
+          printf 'JAR_SHA256=%s\nJAR_BYTES=%s\n' "$SHA" "$BYTES" | tee dist/build.env
+          python3 -c "import zipfile,sys; z=zipfile.ZipFile('dist/services_patched.jar'); bad=[n for n in z.namelist() if n.endswith('.dex') and z.getinfo(n).compress_type!=0]; print('dex',[n for n in z.namelist() if n.endswith('.dex')]); (sys.exit('compressed dex: '+str(bad)) if bad else None)"
+
+      - name: Smoke check (OneOSUdfps/type hook present)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/dexcheck
+          unzip -q -o dist/services_patched.jar 'classes*.dex' -d /tmp/dexcheck
+          strings /tmp/dexcheck/classes*.dex | grep -E 'OneOSUdfps|oneos_udfps_type|getWorkaroundSensorProps' | head -n 20
+          strings /tmp/dexcheck/classes*.dex | grep -q 'oneos_udfps_type'
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lineage-a16-services-patched-gt30pro
+          path: |
+            dist/services_patched.jar
+            dist/build.env
+          retention-days: 30
+
+      - name: Publish jar release asset (GTOne repo)
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ steps.rel.outputs.repo }}
+          TAG: ${{ steps.rel.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ASSET="dist/${JAR_SHA256}"
+          cp dist/services_patched.jar "$ASSET"
+          gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 || \
+            gh release create "$TAG" --repo "$REPO" --prerelease --target "$GITHUB_SHA" \
+              --title "Lineage A16 services_patched.jar ($TAG)" \
+              --notes "services_patched.jar for lineage-a16 (GT30 Pro FP/GMS fixes). Asset is named by SHA-256. Do not rename or delete existing assets."
+          gh release upload "$TAG" "$ASSET" --repo "$REPO" --clobber
+          URL="https://github.com/$REPO/releases/download/$TAG/$JAR_SHA256"
+          echo "Published: $URL"
+
+      - name: Update lineage-a16 packaging pins
+        if: ${{ inputs.publish_release && inputs.push_pins }}
+        env:
+          REPO: ${{ steps.rel.outputs.repo }}
+          TAG: ${{ steps.rel.outputs.tag }}
+        run: |
+          set -euo pipefail
+          SHA="$JAR_SHA256"; BYTES="$JAR_BYTES"
+          OLD=$(git show HEAD:app-android/packages/lineage-a16.sha256 | awk '$2=="services_patched.jar"{print $1}')
+          python3 - <<'PY'
+          import os,re,subprocess
+          sha=os.environ['JAR_SHA256']; size=os.environ['JAR_BYTES']
+          repo=os.environ['REPO']; tag=os.environ['TAG']
+          old=subprocess.check_output(['git','show','HEAD:app-android/packages/lineage-a16.sha256'],text=True)
+          old_sha=[l.split()[0] for l in old.splitlines() if l.endswith('  services_patched.jar')][0]
+          for p in ['app-android/packages/lineage-a16.sha256','app-android/core/model/src/test/resources/packages/lineage-a16.sha256']:
+              s=open(p).read().replace(old_sha+'  services_patched.jar', sha+'  services_patched.jar')
+              open(p,'w').write(s); print('updated',p)
+          p='app-android/packages/sizes.txt'
+          s=open(p).read()
+          if old_sha+' ' in s:
+              s=re.sub(rf'^{re.escape(old_sha)} \d+$', f'{sha} {size}', s, flags=re.M)
+          else:
+              s=s.rstrip()+'\n'+f'{sha} {size}\n'
+          open(p,'w').write(s); print('updated sizes.txt')
+          p='app-android/packages/remote.txt'
+          s=open(p).read()
+          new_line=f'{sha} gh:{repo}:{tag}'
+          if re.search(rf'^{re.escape(old_sha)}\s+.*$', s, flags=re.M):
+              s=re.sub(rf'^{re.escape(old_sha)}\s+.*$', new_line, s, flags=re.M)
+          elif new_line not in s:
+              s=s.rstrip()+'\n'+new_line+'\n'
+          open(p,'w').write(s); print('updated remote.txt')
+          PY
+          # chmod +x scripts/*.sh earlier can leave mode-only diffs; ignore them (same as framework jar workflow).
+          git config core.fileMode false
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- app-android/packages/lineage-a16.sha256 app-android/core/model/src/test/resources/packages/lineage-a16.sha256 app-android/packages/sizes.txt app-android/packages/remote.txt
+          if git diff --cached --quiet; then
+            echo "Packaging pins already up to date in git."
+          elif [ "${{ github.ref_type }}" = "branch" ]; then
+            git commit -m "lineage-a16: pin services_patched.jar (${JAR_SHA256:0:12})"
+            git pull --rebase --autostash origin "${{ github.ref_name }}"
+            git push origin "HEAD:${{ github.ref_name }}"
+          else
+            echo "::warning::Non-branch ref; pins updated locally but not pushed."
+          fi
