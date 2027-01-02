@@ -69,20 +69,21 @@ def patch_sensor(root):
             b += 1
             changed = True
 
-    has_type = any(TYPE_MARK in l for l in lines[a:b])
+    # Detect the type hook by code, not by the comment: apktool drops comments and renames labels
+    # (:oneos_udfps_type_done becomes :cond_N) when an already-built jar is decoded.
+    calls = [i for i in range(a, b) if f"invoke-static {{}}, {HELPER}->type()I" in lines[i]]
+    has_type = len(calls) == 1
     if has_type:
         # Repair jars built before the branch condition was corrected: if-lez kept the HAL's
         # rear sensorType whenever OneOSUdfps.type() returned a valid UDFPS type (> 0).
-        calls = [i for i in range(a, b) if f"invoke-static {{}}, {HELPER}->type()I" in lines[i]]
-        if len(calls) == 1:
-            c = calls[0]
-            for i in range(c + 1, min(c + 5, b)):
-                m = re.fullmatch(r"\s*if-lez ([vp]\d+), :oneos_udfps_type_done", lines[i])
-                if m:
-                    lines[i] = f"    if-gtz {m.group(1)}, :oneos_udfps_type_done"
-                    changed = True
-                    print("Sensor.getFingerprintSensorPropertiesInternal: fixed inverted OneOSUdfps.type() branch", file=sys.stderr)
-                    break
+        c = calls[0]
+        for i in range(c + 1, min(c + 6, b)):
+            m = re.fullmatch(r"\s*if-lez ([vp]\d+), (:\w+)", lines[i])
+            if m:
+                lines[i] = f"    if-gtz {m.group(1)}, {m.group(2)}"
+                changed = True
+                print("Sensor.getFingerprintSensorPropertiesInternal: fixed inverted OneOSUdfps.type() branch", file=sys.stderr)
+                break
     else:
         igets = [i for i in range(a, b) if re.search(r"iget-byte [vp]\d+, [vp]\d+, Landroid/hardware/biometrics/fingerprint/SensorProps;->sensorType:B", lines[i])]
         if len(igets) == 1:
