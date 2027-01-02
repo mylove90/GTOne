@@ -69,7 +69,21 @@ def patch_sensor(root):
             b += 1
             changed = True
 
-    if not any(TYPE_MARK in l for l in lines[a:b]):
+    has_type = any(TYPE_MARK in l for l in lines[a:b])
+    if has_type:
+        # Repair jars built before the branch condition was corrected: if-lez kept the HAL's
+        # rear sensorType whenever OneOSUdfps.type() returned a valid UDFPS type (> 0).
+        calls = [i for i in range(a, b) if f"invoke-static {{}}, {HELPER}->type()I" in lines[i]]
+        if len(calls) == 1:
+            c = calls[0]
+            for i in range(c + 1, min(c + 5, b)):
+                m = re.fullmatch(r"\s*if-lez ([vp]\d+), :oneos_udfps_type_done", lines[i])
+                if m:
+                    lines[i] = f"    if-gtz {m.group(1)}, :oneos_udfps_type_done"
+                    changed = True
+                    print("Sensor.getFingerprintSensorPropertiesInternal: fixed inverted OneOSUdfps.type() branch", file=sys.stderr)
+                    break
+    else:
         igets = [i for i in range(a, b) if re.search(r"iget-byte [vp]\d+, [vp]\d+, Landroid/hardware/biometrics/fingerprint/SensorProps;->sensorType:B", lines[i])]
         if len(igets) == 1:
             idx = igets[0]
@@ -80,7 +94,7 @@ def patch_sensor(root):
                     "    " + TYPE_MARK,
                     f"    invoke-static {{}}, {HELPER}->type()I",
                     f"    move-result {reg}",
-                    f"    if-lez {reg}, :oneos_udfps_type_done",
+                    f"    if-gtz {reg}, :oneos_udfps_type_done",
                     "    " + lines[idx].strip(),
                     "    :oneos_udfps_type_done",
                 ]
@@ -95,10 +109,10 @@ def patch_sensor(root):
         else:
             print("guest_udfps_location: no SensorProps.sensorType iget found, skip type override", file=sys.stderr)
 
-    if not changed and any(TYPE_MARK in l for l in lines[a:b]):
-        return os.path.relpath(path, root).split(os.sep)[0]
     if changed:
         open(path, "w", encoding="utf-8").write("\n".join(lines))
+        return os.path.relpath(path, root).split(os.sep)[0]
+    if has_type:
         return os.path.relpath(path, root).split(os.sep)[0]
     return None
 
